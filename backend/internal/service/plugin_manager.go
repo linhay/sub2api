@@ -981,18 +981,11 @@ func (m *PluginManager) RoundTripOpenAIOAuth(ctx context.Context, request *http.
 // ShouldRouteOpenAIOAuth 判断该账号是否命中当前 OpenAI OAuth 插件绑定。
 // WebSocket 入口用它把命中的账号切换到 HTTP Bridge，避免绕过 v1 HTTP 插件协议。
 func (m *PluginManager) ShouldRouteOpenAIOAuth(account *Account) bool {
-	return m.openAIOAuthRoute(account) != nil
-}
-
-func (m *PluginManager) openAIOAuthRoute(account *Account) *pluginRoute {
 	if m == nil || account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeOAuth {
-		return nil
+		return false
 	}
 	route := m.route.Load()
-	if route == nil || route.rolloutPercent <= 0 || int(stablePluginBucket(account.ID)) >= route.rolloutPercent {
-		return nil
-	}
-	return route
+	return route != nil && route.rolloutPercent > 0 && int(stablePluginBucket(account.ID)) < route.rolloutPercent
 }
 
 func (m *PluginManager) markRuntimeUnavailable(failedRoute *pluginRoute, message string) error {
@@ -1021,24 +1014,14 @@ func (m *PluginManager) prepareRuntime(ctx context.Context, installation *Plugin
 		return nil, err
 	}
 	configJSON, err := m.decryptConfig(installation)
-	var normalized []byte
 	if err == nil && validateConfig {
 		applyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		normalized, err = runtime.validateAndApplyNormalizedConfig(applyCtx, configJSON)
+		err = runtime.validateAndApplyConfig(applyCtx, configJSON)
 		cancel()
 	}
 	if err != nil {
 		runtime.kill()
 		return nil, err
-	}
-	if validateConfig && m.cfg.Plugins.OpenAIWSIdentityEnabled && m.cfg.Plugins.OpenAIWSIdentityCompanionConfigured() {
-		companion, err := m.prepareWSIdentityCompanion(ctx, runtime, configJSON, normalized)
-		if err != nil {
-			slog.Warn("ws_identity_companion_unavailable", "reason", err.Error())
-		} else {
-			runtime.wsCompanion = companion
-			slog.Info("ws_identity_companion_ready", "package_sha256", m.cfg.Plugins.OpenAIWSIdentityCompanionSHA256)
-		}
 	}
 	return runtime, nil
 }
