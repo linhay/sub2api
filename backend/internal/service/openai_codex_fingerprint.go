@@ -239,22 +239,22 @@ func resolveConvergedInstallationID(account *Account, seed string) string {
 	return deriveStableUUIDv4("sub2api:codex-install-id:v2:" + seed)
 }
 
-// resolveConvergedSessionID 返回账号级恒定的 session_id。
+// resolveConvergedSessionID 返回账号级恒定的 session_id（UUIDv7，与 Codex 协议对齐）。
 func resolveConvergedSessionID(seed string) string {
 	if seed == "" {
 		return ""
 	}
-	return deriveStableUUIDv4("sub2api:codex-session-id:v2:" + seed)
+	return deriveStableUUIDv7("sub2api:codex-session-id:v2:" + seed)
 }
 
-// resolveConvergedThreadID 按客户端原始 session-id 确定性派生 thread_id。
+// resolveConvergedThreadID 按客户端原始 session-id 确定性派生 thread_id（UUIDv7）。
 // 每个真实 Codex 会话（不同客户端启动实例）获得一个独立线程，
 // 模拟正常用户 spawn 子代理或开多窗口的模式。
 func resolveConvergedThreadID(seed, clientSessionID string) string {
 	if seed == "" || clientSessionID == "" {
 		return ""
 	}
-	return deriveStableUUIDv4("sub2api:codex-thread-id:v2:" + seed + ":" + clientSessionID)
+	return deriveAccountScopedUUIDv7("seed:"+seed, "sub2api:codex-thread-id:v2:"+seed+":"+clientSessionID, clientSessionID)
 }
 
 // codexFingerprintIDs 收敛后的完整 ID 集合。
@@ -372,9 +372,12 @@ func applyCodexFingerprintHeaders(h http.Header, ids *codexFingerprintIDs) {
 	// session / full 模式：改写所有相关头
 	h.Set("x-codex-window-id", ids.windowID)
 	h.Set("x-client-request-id", ids.threadID)
-	// 连字符形式和下划线形式都改写，保证一致
+	// 标准连字符头始终写入；下划线 session_id 仅在调用方（如 compact 探测）已显式设置时同步改写，
+	// 避免普通 /responses 路径重新注入已停发的下划线会话头。
 	h.Set("session-id", ids.sessionID)
-	h.Set("session_id", ids.sessionID)
+	if strings.TrimSpace(h.Get("session_id")) != "" {
+		h.Set("session_id", ids.sessionID)
+	}
 	h.Set("thread-id", ids.threadID)
 
 	rewriteCodexTurnMetadataFields(h, map[string]any{
