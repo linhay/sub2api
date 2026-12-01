@@ -3,17 +3,24 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
-const codexAccountIdentityNamespaceVersion = "v1"
+const (
+	codexAccountIdentityNamespaceVersion = "v1"
+	// codexAccountIdentityMaxTimestampOffsetMs caps the per-account negative
+	// timestamp offset applied to preserved UUIDv7 values (0..59,999 ms).
+	codexAccountIdentityMaxTimestampOffsetMs int64 = 60_000
+)
 
 const codexAccountIdentitySourceContextKey = "openai_codex_account_identity_source"
 
@@ -99,20 +106,116 @@ func isolateOpenAIUpstreamSessionID(apiKeyID int64, account *Account, raw string
 	return fmt.Sprintf("%x", sum[:8])
 }
 
+func codexAccountIdentityTimestampOffsetMs(namespace string) int64 {
+	if namespace == "" || codexAccountIdentityMaxTimestampOffsetMs <= 0 {
+		return 0
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf(
+		"sub2api:codex-account-identity-offset:%s:%s",
+		codexAccountIdentityNamespaceVersion,
+		namespace,
+	)))
+	return int64(binary.BigEndian.Uint64(sum[:8]) % uint64(codexAccountIdentityMaxTimestampOffsetMs))
+}
+
+func formatCodexUUIDBytes(b [16]byte) string {
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		binary.BigEndian.Uint32(b[0:4]),
+		binary.BigEndian.Uint16(b[4:6]),
+		binary.BigEndian.Uint16(b[6:8]),
+		binary.BigEndian.Uint16(b[8:10]),
+		b[10:16])
+}
+
+func deriveStableUUIDv7(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	var b [16]byte
+	copy(b[:], sum[:16])
+	b[6] = (b[6] & 0x0f) | 0x70 // version 7
+	b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
+	return formatCodexUUIDBytes(b)
+}
+
+func deriveAccountScopedUUIDv7(namespace, seed, raw string) string {
+	if parsed, err := uuid.Parse(raw); err == nil && parsed.Version() == 7 {
+		tsMs := int64(parsed[0])<<40 |
+			int64(parsed[1])<<32 |
+			int64(parsed[2])<<24 |
+			int64(parsed[3])<<16 |
+			int64(parsed[4])<<8 |
+			int64(parsed[5])
+		shiftedMs := tsMs - codexAccountIdentityTimestampOffsetMs(namespace)
+		if shiftedMs < 0 {
+			shiftedMs = 0
+		}
+		sum := sha256.Sum256([]byte(seed))
+		var b [16]byte
+		b[0] = byte(shiftedMs >> 40)
+		b[1] = byte(shiftedMs >> 32)
+		b[2] = byte(shiftedMs >> 24)
+		b[3] = byte(shiftedMs >> 16)
+		b[4] = byte(shiftedMs >> 8)
+		b[5] = byte(shiftedMs)
+		copy(b[6:], sum[:10])
+		b[6] = (b[6] & 0x0f) | 0x70 // version 7
+		b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
+		return formatCodexUUIDBytes(b)
+	}
+	return deriveStableUUIDv7(seed)
+}
+
 func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw string) string {
 	raw = strings.TrimSpace(raw)
 	namespace := codexAccountIdentityNamespace(account)
 	if raw == "" || namespace == "" {
 		return raw
 	}
-	return deriveStableUUIDv4(fmt.Sprintf(
+	if kind == "window" {
+		if len(raw) > 36 {
+			if _, err := uuid.Parse(raw[:36]); err == nil {
+				return scopeCodexAccountIdentityValue(account, apiKeyID, "session", raw[:36]) + raw[36:]
+			}
+		}
+		if idx := strings.IndexByte(raw, ':'); idx > 0 {
+			return scopeCodexAccountIdentityValue(account, apiKeyID, "session", raw[:idx]) + raw[idx:]
+		}
+	}
+	seed := fmt.Sprintf(
 		"sub2api:codex-account-identity:%s:user:%d:account:%s:kind:%s:value:%s",
 		codexAccountIdentityNamespaceVersion,
 		apiKeyID,
 		namespace,
 		kind,
 		raw,
-	))
+	)
+	if kind == "installation" {
+		return deriveStableUUIDv4(seed)
+	}
+	return deriveAccountScopedUUIDv7(namespace, seed, raw)
+}
+
+// ensureCodexOutboundSessionHeaders aligns ChatGPT OAuth outbound headers with
+// Codex's hyphenated contract (`session-id`, `thread-id`, `x-client-request-id`),
+// backfilling missing headers before account identity scoping runs.
+func ensureCodexOutboundSessionHeaders(headers http.Header, fallbackSessionID string) {
+	if headers == nil {
+		return
+	}
+	sessionID := strings.TrimSpace(headers.Get("session-id"))
+	if sessionID == "" {
+		if fallback := strings.TrimSpace(fallbackSessionID); fallback != "" {
+			headers.Set("session-id", fallback)
+			sessionID = fallback
+		}
+	}
+	threadID := strings.TrimSpace(headers.Get("thread-id"))
+	if threadID == "" && sessionID != "" {
+		headers.Set("thread-id", sessionID)
+		threadID = sessionID
+	}
+	if strings.TrimSpace(headers.Get("x-client-request-id")) == "" && threadID != "" {
+		headers.Set("x-client-request-id", threadID)
+	}
 }
 
 var codexAccountIdentityFields = []struct {
@@ -123,13 +226,17 @@ var codexAccountIdentityFields = []struct {
 	{name: "x-codex-installation-id", kind: "installation"},
 	{name: "session_id", kind: "session"},
 	{name: "session-id", kind: "session"},
-	{name: "thread_id", kind: "thread"},
-	{name: "thread-id", kind: "thread"},
+	{name: "thread_id", kind: "session"},
+	{name: "thread-id", kind: "session"},
+	{name: "parent_thread_id", kind: "session"},
+	{name: "x-codex-parent-thread-id", kind: "session"},
+	{name: "x-client-request-id", kind: "session"},
 	{name: "turn_id", kind: "turn"},
 	{name: "turn-id", kind: "turn"},
+	{name: "parent_turn_id", kind: "turn"},
+	{name: "root_turn_id", kind: "turn"},
 	{name: "window_id", kind: "window"},
 	{name: "x-codex-window-id", kind: "window"},
-	{name: "x-client-request-id", kind: "request"},
 }
 
 func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64) bool {
