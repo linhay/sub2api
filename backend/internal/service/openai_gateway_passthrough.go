@@ -585,10 +585,12 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 
 	// 透传客户端请求头（安全白名单）。
 	allowTimeoutHeaders := s.isOpenAIPassthroughTimeoutHeadersAllowed()
+	allowCodexOAuthSessionHeaders := account.UsesOpenAICodexProtocol() && !isOpenAIResponsesCompactPath(c)
 	if c != nil && c.Request != nil {
 		for key, values := range c.Request.Header {
 			lower := strings.ToLower(strings.TrimSpace(key))
-			if !isOpenAIPassthroughAllowedRequestHeader(lower, allowTimeoutHeaders) {
+			if !isOpenAIPassthroughAllowedRequestHeader(lower, allowTimeoutHeaders) &&
+				!(allowCodexOAuthSessionHeaders && openaiCodexOAuthSessionAllowedHeaders[lower]) {
 				continue
 			}
 			for _, v := range values {
@@ -638,24 +640,35 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 			if clientSessionID == "" {
 				clientSessionID = resolveOpenAICompactSessionID(c)
 			}
-		} else if req.Header.Get("accept") == "" {
-			req.Header.Set("accept", "text/event-stream")
+			if clientSessionID == "" {
+				clientSessionID = promptCacheKey
+			}
+			if clientConversationID == "" {
+				clientConversationID = promptCacheKey
+			}
+			if clientSessionID != "" {
+				req.Header.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientSessionID))
+			}
+			if clientConversationID != "" {
+				req.Header.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientConversationID))
+			}
+		} else {
+			if req.Header.Get("accept") == "" {
+				req.Header.Set("accept", "text/event-stream")
+			}
+			req.Header.Del("session_id")
+			req.Header.Del("conversation_id")
+			fallbackSession := strings.TrimSpace(req.Header.Get("session-id"))
+			if fallbackSession == "" {
+				fallbackSession = clientSessionID
+			}
+			if fallbackSession == "" {
+				fallbackSession = promptCacheKey
+			}
+			ensureCodexOutboundSessionHeaders(req.Header, fallbackSession)
 		}
 		if req.Header.Get("originator") == "" {
 			req.Header.Set("originator", resolveCodexOutboundIdentity("").originator)
-		}
-		// 用隔离后的 session 标识符覆盖客户端透传值，防止跨用户会话碰撞。
-		if clientSessionID == "" {
-			clientSessionID = promptCacheKey
-		}
-		if clientConversationID == "" {
-			clientConversationID = promptCacheKey
-		}
-		if clientSessionID != "" {
-			req.Header.Set("session_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientSessionID))
-		}
-		if clientConversationID != "" {
-			req.Header.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientConversationID))
 		}
 	} else if isOpenAIResponsesCompactPath(c) {
 		// 透传白名单会放行客户端的 Accept: text/event-stream；compact 上游是
