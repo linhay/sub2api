@@ -589,8 +589,8 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	if c != nil && c.Request != nil {
 		for key, values := range c.Request.Header {
 			lower := strings.ToLower(strings.TrimSpace(key))
-			if !isOpenAIPassthroughAllowedRequestHeader(lower, allowTimeoutHeaders) &&
-				!(allowCodexOAuthSessionHeaders && openaiCodexOAuthSessionAllowedHeaders[lower]) {
+			allowSessionHeader := allowCodexOAuthSessionHeaders && openaiCodexOAuthSessionAllowedHeaders[lower]
+			if !allowSessionHeader && !isOpenAIPassthroughAllowedRequestHeader(lower, allowTimeoutHeaders) {
 				continue
 			}
 			for _, v := range values {
