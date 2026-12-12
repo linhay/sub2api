@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	pkgopenai "github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -861,7 +862,8 @@ type openAIWSPoolMetrics struct {
 type openAIWSConnPool struct {
 	cfg *config.Config
 	// 通过接口解耦底层 WS 客户端实现，默认使用 coder/websocket。
-	clientDialer openAIWSClientDialer
+	clientDialer   openAIWSClientDialer
+	chatgptCookies *pkgopenai.ChatGPTCloudflareCookieRegistry
 
 	accounts sync.Map // key: int64(accountID), value: *openAIWSAccountPool
 	seq      atomic.Uint64
@@ -875,9 +877,10 @@ type openAIWSConnPool struct {
 
 func newOpenAIWSConnPool(cfg *config.Config) *openAIWSConnPool {
 	pool := &openAIWSConnPool{
-		cfg:          cfg,
-		clientDialer: newDefaultOpenAIWSClientDialer(),
-		workerStopCh: make(chan struct{}),
+		cfg:            cfg,
+		clientDialer:   newDefaultOpenAIWSClientDialer(),
+		chatgptCookies: pkgopenai.DefaultChatGPTCloudflareCookieRegistry(),
+		workerStopCh:   make(chan struct{}),
 	}
 	pool.startBackgroundWorkers()
 	return pool
@@ -2138,7 +2141,18 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 			return nil, err
 		}
 	}
+	if p.chatgptCookies != nil && req.Account != nil && req.Account.ID > 0 && strings.TrimSpace(headers.Get("Cookie")) == "" {
+		if cookieHeader := p.chatgptCookies.CookieHeaderString(req.Account.ID, req.ProxyURL, req.WSURL); cookieHeader != "" {
+			if headers == nil {
+				headers = make(http.Header)
+			}
+			headers.Set("Cookie", cookieHeader)
+		}
+	}
 	conn, status, handshakeHeaders, err := p.clientDialer.Dial(ctx, req.WSURL, headers, req.ProxyURL)
+	if p.chatgptCookies != nil && req.Account != nil && req.Account.ID > 0 && len(handshakeHeaders) > 0 {
+		p.chatgptCookies.StoreResponseCookiesString(req.Account.ID, req.ProxyURL, req.WSURL, handshakeHeaders)
+	}
 	if err != nil {
 		var handshakeErr *openAIWSHandshakeError
 		var responseBody []byte

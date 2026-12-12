@@ -28,6 +28,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	pkgopenai "github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
@@ -166,6 +167,8 @@ type httpUpstreamService struct {
 	clients map[string]*upstreamClientEntry // 客户端缓存池，key 由隔离策略决定
 	// OpenAI 走 HTTP/HTTPS 代理时的 H2->H1 回退状态（key=标准化 proxyKey）
 	openAIHTTP2Fallbacks sync.Map
+	// ChatGPT Cloudflare + __oailb 基础设施 Cookie Jar（按 accountID + proxyKey 隔离）
+	chatgptCookies *pkgopenai.ChatGPTCloudflareCookieRegistry
 }
 
 // NewHTTPUpstream 创建通用 HTTP 上游服务
@@ -178,8 +181,9 @@ type httpUpstreamService struct {
 //   - service.HTTPUpstream 接口实现
 func NewHTTPUpstream(cfg *config.Config) service.HTTPUpstream {
 	return &httpUpstreamService{
-		cfg:     cfg,
-		clients: make(map[string]*upstreamClientEntry),
+		cfg:            cfg,
+		clients:        make(map[string]*upstreamClientEntry),
+		chatgptCookies: pkgopenai.DefaultChatGPTCloudflareCookieRegistry(),
 	}
 }
 
@@ -219,6 +223,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = s.httpClientWithGzip(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
+	client = s.httpClientWithChatGPTCloudflareCookies(client, req, accountID, proxyURL)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
 	if err != nil {
 		s.recordOpenAIHTTP2Failure(profile, entry.protocolMode, entry.proxyKey, err)
@@ -281,6 +286,7 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = s.httpClientWithGzip(client)
 	client = httpClientWithGrokAccessDeniedFallback(client)
+	client = s.httpClientWithChatGPTCloudflareCookies(client, req, accountID, proxyURL)
 	resp, err := doUpstreamRequest(client, req, s.upstreamDrainTimeout())
 	if err != nil {
 		atomic.AddInt64(&entry.inFlight, -1)
@@ -379,6 +385,53 @@ func (s *httpUpstreamService) httpClientForUpstreamRequest(client *http.Client, 
 	default:
 		return client
 	}
+}
+
+type chatGPTCloudflareCookieTransport struct {
+	base      http.RoundTripper
+	registry  *pkgopenai.ChatGPTCloudflareCookieRegistry
+	accountID int64
+	proxyURL  string
+}
+
+func (s *httpUpstreamService) httpClientWithChatGPTCloudflareCookies(client *http.Client, req *http.Request, accountID int64, proxyURL string) *http.Client {
+	if s == nil || s.chatgptCookies == nil || client == nil || req == nil || accountID <= 0 || !pkgopenai.IsAllowedChatGPTCookieURL(req.URL) {
+		return client
+	}
+	clone := *client
+	base := clone.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	clone.Transport = &chatGPTCloudflareCookieTransport{
+		base:      base,
+		registry:  s.chatgptCookies,
+		accountID: accountID,
+		proxyURL:  proxyURL,
+	}
+	return &clone
+}
+
+func (t *chatGPTCloudflareCookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || !pkgopenai.IsAllowedChatGPTCookieURL(req.URL) {
+		return t.base.RoundTrip(req)
+	}
+	reqToSend := req
+	if strings.TrimSpace(req.Header.Get("Cookie")) == "" {
+		if cookieHeader := t.registry.CookieHeader(t.accountID, t.proxyURL, req.URL); cookieHeader != "" {
+			cloned := req.Clone(req.Context())
+			if cloned.Header == nil {
+				cloned.Header = make(http.Header)
+			}
+			cloned.Header.Set("Cookie", cookieHeader)
+			reqToSend = cloned
+		}
+	}
+	resp, err := t.base.RoundTrip(reqToSend)
+	if err == nil && resp != nil && len(resp.Header) > 0 {
+		t.registry.StoreResponseCookies(t.accountID, t.proxyURL, req.URL, resp.Header)
+	}
+	return resp, err
 }
 
 // grokAccessDeniedFallbackTransport preserves the subscription CLI proxy as
