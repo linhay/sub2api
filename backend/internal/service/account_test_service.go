@@ -2322,16 +2322,17 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 	applyOpenAICodexProbeHeaders(req.Header)
+	probeSessionID := compactProbeSessionID(account.ID)
 	if isOAuth {
 		stripOpenAILegacyResponsesBeta(req.Header)
 		applyOpenAICodexRequiredHeaders(req.Header, credentialAccount, false)
 		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
-	}
-	probeSessionID := compactProbeSessionID(account.ID)
-	req.Header.Set("Session_ID", probeSessionID)
-	req.Header.Set("Conversation_ID", probeSessionID)
-
-	if isOAuth {
+		// OAuth 原生 v2 探测走 /backend-api/codex/responses，与真实 Codex CLI 及
+		// 网关 OAuth /responses 转发器对齐：使用连字符 session-id / thread-id /
+		// x-client-request-id 与 {thread_id}:0 形态的 X-Codex-Window-ID，不发
+		// legacy 下划线 Session_ID / Conversation_ID。
+		ensureCodexOutboundSessionHeaders(req.Header, probeSessionID)
+		req.Header.Set("X-Codex-Window-ID", probeSessionID+":0")
 		req.Host = "chatgpt.com"
 		setOpenAIChatGPTAccountHeaders(req.Header, credentialAccount)
 		// 指纹收敛：探测与真实转发走同一个 /responses 端点，身份也必须同构，
@@ -2340,6 +2341,9 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, req.Header); fpIDs != nil {
 			applyCodexFingerprintHeaders(req.Header, fpIDs)
 		}
+	} else {
+		req.Header.Set("Session_ID", probeSessionID)
+		req.Header.Set("Conversation_ID", probeSessionID)
 	}
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
