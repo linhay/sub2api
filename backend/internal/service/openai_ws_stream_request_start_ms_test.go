@@ -6,12 +6,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -139,6 +141,15 @@ func TestStampOpenAIWSStreamRequestStartMsHelpers(t *testing.T) {
 		cancelFrame := []byte(`{"type":"response.cancel","response_id":"resp_1"}`)
 		cancelOut := stampOpenAIWSStreamRequestStartMsRaw(cancelFrame, oauthAccount)
 		require.Equal(t, string(cancelFrame), string(cancelOut))
+	})
+
+	t.Run("raw helper does not mutate an equal-length timestamp in place", func(t *testing.T) {
+		rawCreate := []byte(`{"type":"response.create","client_metadata":{"x-codex-ws-stream-request-start-ms":"1700000003000"}}`)
+		original := append([]byte(nil), rawCreate...)
+		tick.Store(1700000004200)
+		out := stampOpenAIWSStreamRequestStartMsRaw(rawCreate, oauthAccount)
+		require.Equal(t, string(original), string(rawCreate), "session payload must stay unchanged when the new timestamp has the same width")
+		require.Equal(t, "1700000004200", gjson.GetBytes(out, "client_metadata.x-codex-ws-stream-request-start-ms").String())
 	})
 }
 
@@ -305,4 +316,114 @@ func TestOpenAIWSStreamRequestStartMsPrewarmAndMainDistinct(t *testing.T) {
 	require.False(t, gjson.Get(prewarmJSON, "generate").Bool())
 	require.Equal(t, "1700000020000", gjson.Get(prewarmJSON, "client_metadata.x-codex-ws-stream-request-start-ms").String())
 	require.Equal(t, "1700000020500", gjson.Get(mainJSON, "client_metadata.x-codex-ws-stream-request-start-ms").String())
+}
+
+func TestOpenAIWSStreamRequestStartMsPassthroughFirstFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	origNow := openAIWSStreamRequestStartMsNow
+	defer func() { openAIWSStreamRequestStartMsNow = origNow }()
+	openAIWSStreamRequestStartMsNow = func() time.Time {
+		return time.UnixMilli(1700000030000)
+	}
+
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	cfg.Gateway.OpenAIWS.IngressModeDefault = OpenAIWSIngressModeCtxPool
+	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+
+	upstreamConn := &openAIWSCaptureConn{
+		events: [][]byte{
+			[]byte(`{"type":"response.completed","response":{"id":"resp_passthrough_stamp","model":"gpt-5.2","usage":{"input_tokens":1,"output_tokens":1}}}`),
+		},
+	}
+	svc := &OpenAIGatewayService{
+		cfg:                       cfg,
+		httpUpstream:              &httpUpstreamRecorder{},
+		cache:                     &stubGatewayCache{},
+		openaiWSResolver:          NewOpenAIWSProtocolResolver(cfg),
+		toolCorrector:             NewCodexToolCorrector(),
+		openaiWSPassthroughDialer: &openAIWSCaptureDialer{conn: upstreamConn},
+	}
+	account := &Account{
+		ID:          172,
+		Name:        "openai-oauth-ws-passthrough-ts",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Concurrency: 1,
+		Credentials: map[string]any{
+			"access_token":       "oauth-token",
+			"chatgpt_account_id": "acct-ws-passthrough-ts",
+		},
+		Extra: map[string]any{
+			"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModePassthrough,
+		},
+	}
+
+	serverErrCh := make(chan error, 1)
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := coderws.Accept(w, r, nil)
+		if err != nil {
+			serverErrCh <- err
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		rec := httptest.NewRecorder()
+		ginCtx, _ := gin.CreateTestContext(rec)
+		req := r.Clone(r.Context())
+		req.Header = req.Header.Clone()
+		ginCtx.Request = req
+		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		_, firstMessage, readErr := conn.Read(readCtx)
+		cancel()
+		if readErr != nil {
+			serverErrCh <- readErr
+			return
+		}
+		serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "oauth-token", firstMessage, nil)
+	}))
+	defer wsServer.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+	clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), nil)
+	cancelDial()
+	require.NoError(t, err)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	clientPayload := []byte(`{"type":"response.create","model":"gpt-5.2","stream":false,"client_metadata":{"thread_id":"client-thread"}}`)
+	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
+	err = clientConn.Write(writeCtx, coderws.MessageText, clientPayload)
+	cancelWrite()
+	require.NoError(t, err)
+
+	readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+	_, event, readErr := clientConn.Read(readCtx)
+	cancelRead()
+	require.NoError(t, readErr)
+	require.Equal(t, "resp_passthrough_stamp", gjson.GetBytes(event, "response.id").String())
+	_ = clientConn.Close(coderws.StatusNormalClosure, "done")
+
+	select {
+	case serverErr := <-serverErrCh:
+		if serverErr != nil {
+			require.Contains(t, serverErr.Error(), "StatusNormalClosure")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待 passthrough websocket 结束超时")
+	}
+
+	require.Len(t, upstreamConn.writes, 1)
+	written := requestToJSONString(upstreamConn.writes[0])
+	require.Equal(t, "1700000030000", gjson.Get(written, "client_metadata.x-codex-ws-stream-request-start-ms").String())
+	require.NotEmpty(t, gjson.Get(written, "client_metadata.thread_id").String())
+	require.Equal(t, "", gjson.GetBytes(clientPayload, "client_metadata.x-codex-ws-stream-request-start-ms").String())
 }

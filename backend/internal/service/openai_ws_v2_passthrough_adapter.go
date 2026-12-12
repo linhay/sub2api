@@ -1172,7 +1172,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 	upstreamFirstMessageSent := false
 	firstWriteCtx, cancelFirstWrite := context.WithTimeout(ctx, s.openAIWSWriteTimeout())
-	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, firstClientMessage)
+	// 首帧在策略过滤之前单独写出，不能复用后续 ReadFrame filter 的现写。
+	// 只改发往上游的副本，relay 仍用未打时间戳的 firstClientMessage 做模型与帧类型判断。
+	outboundFirstMessage := stampOpenAIWSStreamRequestStartMsRaw(firstClientMessage, account)
+	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, outboundFirstMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
 		return wrapOpenAIWSIngressTurnError(
