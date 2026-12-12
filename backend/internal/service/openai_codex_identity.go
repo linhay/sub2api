@@ -193,6 +193,34 @@ func ensureCodexIdentityHeaders(h http.Header) {
 	h.Set("OpenAI-Beta", "responses=experimental")
 }
 
+const (
+	openAICodexDefaultExcludeHeader = "tools,usage.attribution"
+	openAICodexRetainExcludeHeader  = "tools"
+)
+
+func normalizeOpenAICodexExcludeHeader(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case openAICodexRetainExcludeHeader:
+		return openAICodexRetainExcludeHeader
+	default:
+		return openAICodexDefaultExcludeHeader
+	}
+}
+
+// applyOpenAICodexRequiredHeaders applies headers that are part of the
+// ChatGPT Codex Responses transport contract. It deliberately does not run on
+// API-key or compact requests, whose upstream contracts differ.
+//
+// Official Codex CLI (UsageAttributionPolicy) sends "tools,usage.attribution"
+// by default and "tools" when retaining attribution. Preserve a valid inbound
+// value instead of downgrading newer clients.
+func applyOpenAICodexRequiredHeaders(h http.Header, account *Account, compact bool) {
+	if h == nil || account == nil || !account.UsesOpenAICodexProtocol() || compact {
+		return
+	}
+	h.Set("x-codex-exclude", normalizeOpenAICodexExcludeHeader(h.Get("x-codex-exclude")))
+}
+
 // applyOpenAICodexProbeHeaders 为合成探测请求补齐 Codex 身份和引擎指纹。
 func applyOpenAICodexProbeHeaders(h http.Header) {
 	if h == nil {

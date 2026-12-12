@@ -109,10 +109,16 @@ var openaiPassthroughAllowedHeaders = map[string]bool{
 // openaiCodexOAuthSessionAllowedHeaders 仅用于 ChatGPT OAuth 非 compact /responses 出站，
 // 避免改变 compact、图片与非 OAuth（API Key 等）路径的请求头白名单行为。
 var openaiCodexOAuthSessionAllowedHeaders = map[string]bool{
-	"session-id":               true,
-	"thread-id":                true,
-	"x-client-request-id":      true,
-	"x-codex-parent-thread-id": true,
+	"session-id":                    true,
+	"thread-id":                     true,
+	"x-client-request-id":           true,
+	"x-codex-parent-thread-id":      true,
+	"x-codex-exclude":               true,
+	"x-codex-exclude-stream-fields": true,
+	"x-openai-memgen-request":       true,
+	"x-openai-subagent":             true,
+	"traceparent":                   true,
+	"tracestate":                    true,
 }
 
 // codex_cli_only 拒绝时记录的请求头白名单（仅用于诊断日志，不参与上游透传）

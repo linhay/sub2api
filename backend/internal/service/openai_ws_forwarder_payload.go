@@ -103,13 +103,24 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 				headers.Add("x-codex-beta-features", value)
 			}
 		}
-		for _, name := range [...]string{
+		wsHeaderNames := []string{
 			"x-codex-window-id",
 			"x-codex-installation-id",
 			"session-id",
 			"thread-id",
 			"x-client-request-id",
-		} {
+		}
+		if account != nil && account.UsesOpenAICodexProtocol() {
+			wsHeaderNames = append(wsHeaderNames,
+				"x-codex-exclude",
+				"x-codex-exclude-stream-fields",
+				"x-openai-memgen-request",
+				"x-openai-subagent",
+				"traceparent",
+				"tracestate",
+			)
+		}
+		for _, name := range wsHeaderNames {
 			if value := c.Request.Header.Get(name); strings.TrimSpace(value) != "" {
 				headers.Set(name, value)
 			}
@@ -117,6 +128,11 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		if account != nil && account.UsesOpenAICodexProtocol() {
 			if value := c.Request.Header.Get("x-codex-parent-thread-id"); strings.TrimSpace(value) != "" {
 				headers.Set("x-codex-parent-thread-id", value)
+			}
+			// Codex CLI only sends x-responsesapi-include-timing-metrics on WS
+			// handshakes with fixed value "true" (never on HTTP /responses).
+			if strings.EqualFold(strings.TrimSpace(c.Request.Header.Get("x-responsesapi-include-timing-metrics")), "true") {
+				headers.Set("x-responsesapi-include-timing-metrics", "true")
 			}
 		}
 	}
@@ -126,6 +142,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// 之外：该头是账号/会话级属性，不依赖入站请求是否存在，也避免预热与
 	// 实际请求因头差异落进不同的连接池兼容分桶。
 	applyOpenAICodexBetaFeatures(c, account, headers)
+	applyOpenAICodexRequiredHeaders(headers, account, false)
 	// OAuth 账号不再向 ChatGPT 上游发送旧版 16 位十六进制 session_id / conversation_id 头，
 	// 统一走连字符 session-id / thread-id / x-client-request-id。非 OAuth 保持原样。
 	if account != nil && account.UsesOpenAICodexProtocol() {
