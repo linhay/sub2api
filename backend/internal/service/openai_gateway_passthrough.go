@@ -688,6 +688,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		// （#3777 期望行为 4）。
 		req.Header.Set("accept", "application/json")
 	}
+	applyOpenAICodexRequiredHeaders(req.Header, account, isOpenAIResponsesCompactPath(c))
 
 	// 透传模式也支持账户自定义 User-Agent 与 ForceCodexCLI 兜底。
 	customUA := account.GetOpenAIUserAgent()

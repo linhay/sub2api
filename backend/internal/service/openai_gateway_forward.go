@@ -1617,6 +1617,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		// 避免 OpenAI 兼容网关按 SSE 返回（#3777 期望行为 4）。
 		req.Header.Set("accept", "application/json")
 	}
+	applyOpenAICodexRequiredHeaders(req.Header, account, isOpenAIResponsesCompactPath(c))
 
 	// Apply custom User-Agent if configured
 	customUA := account.GetOpenAIUserAgent()
