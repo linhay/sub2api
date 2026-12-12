@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"github.com/gin-gonic/gin"
@@ -288,6 +290,70 @@ func setOpenAIWSWindowIDMetadata(payload map[string]any, windowID string) {
 			"x-codex-window-id": id,
 		}
 	}
+}
+
+const openAIWSStreamRequestStartMsMetadataKey = "x-codex-ws-stream-request-start-ms"
+
+var openAIWSStreamRequestStartMsNow = time.Now
+
+// stampOpenAIWSStreamRequestStartMsMap stamps client_metadata.x-codex-ws-stream-request-start-ms
+// right before writing a response.create frame over WS (never during payload assembly),
+// returning a shallow-cloned payload/client_metadata map so prewarm and retries never alias.
+func stampOpenAIWSStreamRequestStartMsMap(payload map[string]any, account *Account) map[string]any {
+	if len(payload) == 0 || account == nil || !account.UsesOpenAICodexProtocol() {
+		return payload
+	}
+	if frameType, ok := payload["type"].(string); ok && strings.TrimSpace(frameType) != "" && strings.TrimSpace(frameType) != "response.create" {
+		return payload
+	}
+
+	stamped := make(map[string]any, len(payload)+1)
+	for k, v := range payload {
+		stamped[k] = v
+	}
+
+	nowMs := strconv.FormatInt(openAIWSStreamRequestStartMsNow().UnixMilli(), 10)
+	switch existing := payload["client_metadata"].(type) {
+	case map[string]any:
+		next := make(map[string]any, len(existing)+1)
+		for k, v := range existing {
+			next[k] = v
+		}
+		next[openAIWSStreamRequestStartMsMetadataKey] = nowMs
+		stamped["client_metadata"] = next
+	case map[string]string:
+		next := make(map[string]any, len(existing)+1)
+		for k, v := range existing {
+			next[k] = v
+		}
+		next[openAIWSStreamRequestStartMsMetadataKey] = nowMs
+		stamped["client_metadata"] = next
+	default:
+		stamped["client_metadata"] = map[string]any{
+			openAIWSStreamRequestStartMsMetadataKey: nowMs,
+		}
+	}
+	return stamped
+}
+
+// stampOpenAIWSStreamRequestStartMsRaw stamps client_metadata.x-codex-ws-stream-request-start-ms
+// onto a raw response.create WS frame immediately before sending it upstream.
+func stampOpenAIWSStreamRequestStartMsRaw(payload []byte, account *Account) []byte {
+	if len(payload) == 0 || account == nil || !account.UsesOpenAICodexProtocol() {
+		return payload
+	}
+	if strings.TrimSpace(gjson.GetBytes(payload, "type").String()) != "response.create" {
+		return payload
+	}
+	if cm := gjson.GetBytes(payload, "client_metadata"); cm.Exists() && cm.Type != gjson.Null && (cm.Type != gjson.JSON || !cm.IsObject()) {
+		return payload
+	}
+	nowMs := strconv.FormatInt(openAIWSStreamRequestStartMsNow().UnixMilli(), 10)
+	updated, err := sjson.SetBytes(payload, "client_metadata."+openAIWSStreamRequestStartMsMetadataKey, nowMs)
+	if err != nil {
+		return payload
+	}
+	return updated
 }
 
 func (s *OpenAIGatewayService) isOpenAIWSStoreRecoveryAllowed(account *Account) bool {
