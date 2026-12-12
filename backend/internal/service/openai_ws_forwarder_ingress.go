@@ -1141,6 +1141,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamPayload = listPayload
 			}
 		}
+		upstreamPayload = stampOpenAIWSStreamRequestStartMsRaw(upstreamPayload, account)
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(
 				"write_upstream",
