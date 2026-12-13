@@ -504,6 +504,7 @@ type OpenAIGatewayService struct {
 	openaiModelTransientOnce       sync.Once
 	agentIdentityTaskMu            sync.Mutex
 	openaiWSPool                   *openAIWSConnPool
+	chatgptCookies                 *openai.ChatGPTCloudflareCookieRegistry
 	openaiWSStateStore             OpenAIWSStateStore
 	openaiScheduler                OpenAIAccountScheduler
 	openaiWSPassthroughDialer      openAIWSClientDialer

@@ -3,6 +3,7 @@
 package openai
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -68,4 +69,29 @@ func TestIsAllowedChatGPTCloudflareCookieName(t *testing.T) {
 	for _, name := range disallowed {
 		require.False(t, IsAllowedChatGPTCloudflareCookieName(name), "expected cookie %q to be rejected", name)
 	}
+}
+
+func TestChatGPTCloudflareCookieRegistry_ScopesAllowlistedCookies(t *testing.T) {
+	registry := NewChatGPTCloudflareCookieRegistry()
+	httpsURL := "https://chatgpt.com/backend-api/codex/responses"
+	wssURL := "wss://chatgpt.com/backend-api/codex/responses"
+	headers := http.Header{}
+	headers.Add("Set-Cookie", "__oailb=route-a; Path=/; Secure")
+	headers.Add("Set-Cookie", "session_token=secret; Path=/; Secure")
+	headers.Add("Set-Cookie", "__oailb=evil; Domain=evil.example; Path=/; Secure")
+	registry.StoreResponseCookiesString(11, "http://proxy-a.example:8080", httpsURL, headers)
+
+	got := registry.CookieHeaderString(11, "http://proxy-a.example:8080/", wssURL)
+	require.Equal(t, "__oailb=route-a", got)
+	require.NotContains(t, got, "session_token")
+	require.NotContains(t, got, "Path=")
+	require.Empty(t, registry.CookieHeaderString(12, "http://proxy-a.example:8080", wssURL))
+	require.Empty(t, registry.CookieHeaderString(11, "http://proxy-b.example:8080", wssURL))
+	require.Empty(t, registry.CookieHeaderString(11, "http://proxy-a.example:8080", "https://api.openai.com/v1/responses"))
+	require.Empty(t, registry.CookieHeaderString(0, "http://proxy-a.example:8080", wssURL))
+
+	expired := http.Header{}
+	expired.Add("Set-Cookie", "__oailb=; Path=/; Secure; Max-Age=0")
+	registry.StoreResponseCookiesString(11, "http://proxy-a.example:8080", httpsURL, expired)
+	require.Empty(t, registry.CookieHeaderString(11, "http://proxy-a.example:8080", wssURL))
 }

@@ -2141,18 +2141,13 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 			return nil, err
 		}
 	}
-	if p.chatgptCookies != nil && req.Account != nil && req.Account.ID > 0 && strings.TrimSpace(headers.Get("Cookie")) == "" {
-		if cookieHeader := p.chatgptCookies.CookieHeaderString(req.Account.ID, req.ProxyURL, req.WSURL); cookieHeader != "" {
-			if headers == nil {
-				headers = make(http.Header)
-			}
-			headers.Set("Cookie", cookieHeader)
-		}
+	accountID := int64(0)
+	if req.Account != nil {
+		accountID = req.Account.ID
 	}
+	headers = applyChatGPTCloudflareRequestCookies(p.chatgptCookies, accountID, req.ProxyURL, req.WSURL, headers)
 	conn, status, handshakeHeaders, err := p.clientDialer.Dial(ctx, req.WSURL, headers, req.ProxyURL)
-	if p.chatgptCookies != nil && req.Account != nil && req.Account.ID > 0 && len(handshakeHeaders) > 0 {
-		p.chatgptCookies.StoreResponseCookiesString(req.Account.ID, req.ProxyURL, req.WSURL, handshakeHeaders)
-	}
+	storeChatGPTCloudflareResponseCookies(p.chatgptCookies, accountID, req.ProxyURL, req.WSURL, handshakeHeaders)
 	if err != nil {
 		var handshakeErr *openAIWSHandshakeError
 		var responseBody []byte
@@ -2176,7 +2171,6 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	recordOpenAIWSUpstreamMessageLimit(req.Account.ID, handshakeHeaders)
 	id := p.nextConnID(req.Account.ID)
 	pooledConn := newOpenAIWSConn(id, req.Account.ID, conn, handshakeHeaders)
-	accountID := req.Account.ID
 	evict := func() { p.evictConn(accountID, id) }
 	pooledConn.onPeerClosed.Store(&evict)
 	pooledConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibility(req.Account, req.Headers)

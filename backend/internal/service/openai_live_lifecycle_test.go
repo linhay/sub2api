@@ -82,9 +82,10 @@ func (c *liveTestFrameConn) Close() error {
 }
 
 type liveTestDialer struct {
-	conn    *liveTestFrameConn
-	url     string
-	headers http.Header
+	conn      *liveTestFrameConn
+	url       string
+	headers   http.Header
+	handshake http.Header
 }
 
 func (d *liveTestDialer) Dial(
@@ -95,7 +96,7 @@ func (d *liveTestDialer) Dial(
 ) (openAIWSClientConn, int, http.Header, error) {
 	d.url = wsURL
 	d.headers = headers.Clone()
-	return d.conn, http.StatusSwitchingProtocols, nil, nil
+	return d.conn, http.StatusSwitchingProtocols, d.handshake, nil
 }
 
 type liveTestAccountRepo struct {

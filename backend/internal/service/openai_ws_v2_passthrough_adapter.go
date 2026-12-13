@@ -894,7 +894,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return fmt.Errorf("refresh ws authentication headers: %w", err)
 		}
 		dialCtx, cancelDial := context.WithTimeout(ctx, s.openAIWSDialTimeout())
-		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, headers, proxyURL)
+		// Passthrough does not dial through the connection pool, so the pool hook
+		// never sees this handshake. Apply the same account-scoped jar here.
+		dialHeaders := applyChatGPTCloudflareRequestCookies(s.chatGPTCookieRegistry(), account.ID, proxyURL, wsURL, headers)
+		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, dialHeaders, proxyURL)
+		storeChatGPTCloudflareResponseCookies(s.chatGPTCookieRegistry(), account.ID, proxyURL, wsURL, handshakeHeaders)
 		cancelDial()
 		if err == nil {
 			recordOpenAIWSUpstreamMessageLimit(account.ID, handshakeHeaders)
