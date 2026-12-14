@@ -21,9 +21,9 @@ import (
 const (
 	// OpenAI enforces a hard 60-minute lifetime on Responses WebSocket
 	// connections (websocket_connection_limit_reached). Retire pooled
-	// connections proactively at 50 minutes so in-flight turns have a
-	// 10-minute safety buffer to complete cleanly.
-	openAIWSConnMaxAge          = 50 * time.Minute
+	// connections proactively at 45 minutes so long-running turns retain a
+	// 15-minute safety buffer before the upstream hard cutoff.
+	openAIWSConnMaxAge          = 45 * time.Minute
 	openAIWSConnHealthCheckIdle = 90 * time.Second
 	// 仅对没有常驻读循环的连接实现生效：这类连接空闲时无人应答上游 ping，须在
 	// 上游保活窗口到期前回收。coder/websocket 连接由池常驻读循环应答 ping，不受此阈值约束。
