@@ -173,6 +173,16 @@ func TestOpsService_ClientCanceledQueriesSuppressErrorLog(t *testing.T) {
 		require.Contains(t, buf.String(), "[Ops] GetErrorLogs failed: connection refused")
 	})
 
+	t.Run("client cancellation does not hide unrelated database failures", func(t *testing.T) {
+		buf.Reset()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		repo.listErrorLogsErr = errors.New("connection refused")
+		_, err := svc.GetErrorLogs(ctx, &OpsErrorLogFilter{})
+		require.Error(t, err)
+		require.Contains(t, buf.String(), "[Ops] GetErrorLogs failed: connection refused")
+	})
+
 	t.Run("GetErrorLogs still logs deadline exceeded", func(t *testing.T) {
 		buf.Reset()
 		repo.listErrorLogsErr = context.DeadlineExceeded
