@@ -55,13 +55,13 @@ func (s *OpsService) GetDashboardOverview(ctx context.Context, filter *OpsDashbo
 			}
 		}
 		overview.SystemMetrics = metrics
-	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) && !isOpsClientCanceled(ctx, err) {
 		log.Printf("[Ops] GetLatestSystemMetrics failed: %v", err)
 	}
 
 	if heartbeats, err := s.opsRepo.ListJobHeartbeats(ctx); err == nil {
 		overview.JobHeartbeats = heartbeats
-	} else {
+	} else if !isOpsClientCanceled(ctx, err) {
 		log.Printf("[Ops] ListJobHeartbeats failed: %v", err)
 	}
 

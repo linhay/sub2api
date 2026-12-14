@@ -64,6 +64,16 @@ func logOpenAIInstructionsRequiredDebug(
 	logger.FromContext(ctx).With(fields...).Warn("OpenAI 上游返回 Instructions are required，已记录请求详情用于排查")
 }
 
+// openAIUpstreamErrorBodyLogFormat keeps 4xx upstream rejections at WARN so
+// LegacyPrintf does not escalate client-scoped 4xx bodies into ops ERROR logs
+// while preserving ERROR severity for 5xx upstream failures.
+func openAIUpstreamErrorBodyLogFormat(prefix string, statusCode int) string {
+	if statusCode < http.StatusInternalServerError {
+		return "[warn] " + prefix + " %d (account=%d platform=%s type=%s): %s"
+	}
+	return prefix + " %d (account=%d platform=%s type=%s): %s"
+}
+
 func isOpenAIInstructionsRequiredError(upstreamStatusCode int, upstreamMsg string, upstreamBody []byte) bool {
 	if upstreamStatusCode != http.StatusBadRequest {
 		return false
@@ -614,7 +624,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		logger.LegacyPrintf("service.openai_gateway",
-			"OpenAI upstream error %d (account=%d platform=%s type=%s): %s",
+			openAIUpstreamErrorBodyLogFormat("OpenAI upstream error", resp.StatusCode),
 			resp.StatusCode,
 			account.ID,
 			account.Platform,

@@ -1291,7 +1291,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						turnPromptCacheKey != "",
 					)
 				} else {
-					logOpenAIWSModeInfo(
+					// Use explicit warn prefix so LegacyPrintf does not escalate
+					// protocol error-event diagnostics into ERROR level via substring matching.
+					logOpenAIWSModeWarn(
 						"ingress_ws_error_event account_id=%d turn=%d conn_id=%s idx=%d fallback_reason=%s err_code=%s err_type=%s err_message=%s previous_response_id=%s previous_response_id_kind=%s response_id=%s store_disabled=%v has_prompt_cache_key=%v",
 						account.ID,
 						turn,

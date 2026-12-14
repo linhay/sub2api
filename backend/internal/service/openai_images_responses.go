@@ -937,7 +937,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesErrorResponse(
 
 	if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 		logger.LegacyPrintf("service.openai_gateway",
-			"OpenAI images upstream error %d (account=%d platform=%s type=%s): %s",
+			openAIUpstreamErrorBodyLogFormat("OpenAI images upstream error", resp.StatusCode),
 			resp.StatusCode,
 			account.ID,
 			account.Platform,

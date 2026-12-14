@@ -2,6 +2,8 @@
 package response
 
 import (
+	"context"
+	"errors"
 	"log"
 	"math"
 	"net/http"
@@ -78,6 +80,17 @@ func ErrorWithDetails(c *gin.Context, statusCode int, message, reason string, me
 	})
 }
 
+// isClientCanceledError reports whether the caller already canceled the
+// request context (including downstream database cancellations such as pq's
+// "canceling statement due to user request"). Server-side timeouts
+// (context.DeadlineExceeded) still return false so real failures are logged.
+func isClientCanceledError(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+}
+
 // ErrorFrom converts an ApplicationError (or any error) into the envelope-compatible error response.
 // It returns true if an error was written.
 func ErrorFrom(c *gin.Context, err error) bool {
@@ -87,8 +100,9 @@ func ErrorFrom(c *gin.Context, err error) bool {
 
 	statusCode, status := infraerrors.ToHTTP(err)
 
-	// Log internal errors with full details for debugging
-	if statusCode >= 500 && c.Request != nil {
+	// Log internal errors with full details for debugging, except when the
+	// client already canceled the request.
+	if statusCode >= 500 && c.Request != nil && !isClientCanceledError(c.Request.Context(), err) {
 		log.Printf("[ERROR] %s %s\n  Error: %s", c.Request.Method, c.Request.URL.Path, logredact.RedactText(err.Error()))
 	}
 

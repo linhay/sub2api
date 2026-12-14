@@ -683,6 +683,13 @@ func boundOpsUpstreamErrors(events []*OpsUpstreamErrorEvent) ([]*OpsUpstreamErro
 	return kept, dropped
 }
 
+func isOpsClientCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+}
+
 func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter) (*OpsErrorLogList, error) {
 	if err := s.RequireMonitoringEnabled(ctx); err != nil {
 		return nil, err
@@ -692,7 +699,9 @@ func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter
 	}
 	result, err := s.opsRepo.ListErrorLogs(ctx, filter)
 	if err != nil {
-		log.Printf("[Ops] GetErrorLogs failed: %v", err)
+		if !isOpsClientCanceled(ctx, err) {
+			log.Printf("[Ops] GetErrorLogs failed: %v", err)
+		}
 		return nil, err
 	}
 

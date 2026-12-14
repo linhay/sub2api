@@ -3,14 +3,18 @@
 package response
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	errors2 "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/gin-gonic/gin"
@@ -895,4 +899,64 @@ func Test_parseInt(t *testing.T) {
 			require.Equal(t, tt.wantVal, val)
 		})
 	}
+}
+
+func TestErrorFromSuppressesClientCanceledErrorLog(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	origWriter := log.Writer()
+	origFlags := log.Flags()
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(origWriter)
+		log.SetFlags(origFlags)
+	})
+
+	t.Run("direct context canceled error", func(t *testing.T) {
+		buf.Reset()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/errors", nil)
+
+		require.True(t, ErrorFrom(c, context.Canceled))
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		require.Empty(t, buf.String())
+	})
+
+	t.Run("canceled request context with pq query cancel error", func(t *testing.T) {
+		buf.Reset()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		reqCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/errors", nil).WithContext(reqCtx)
+
+		require.True(t, ErrorFrom(c, errors.New("pq: canceling statement due to user request")))
+		require.Equal(t, http.StatusInternalServerError, w.Code)
+		require.Empty(t, buf.String())
+	})
+
+	t.Run("server timeout still logs error", func(t *testing.T) {
+		buf.Reset()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		reqCtx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/errors", nil).WithContext(reqCtx)
+
+		require.True(t, ErrorFrom(c, context.DeadlineExceeded))
+		require.Contains(t, buf.String(), "[ERROR] GET /api/v1/admin/ops/errors")
+	})
+
+	t.Run("regular internal error still logs error", func(t *testing.T) {
+		buf.Reset()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/ops/errors", nil)
+
+		require.True(t, ErrorFrom(c, errors.New("database unavailable")))
+		require.Contains(t, buf.String(), "[ERROR] GET /api/v1/admin/ops/errors")
+	})
 }
