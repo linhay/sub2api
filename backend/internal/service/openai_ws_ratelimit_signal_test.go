@@ -579,3 +579,84 @@ func TestOpenAIWSRateLimitFailoverError_OAuthKeepsSameAccountDeadline(t *testing
 	require.True(t, apiKeyErr.SameAccountRetryDeadline.IsZero())
 	require.Zero(t, apiKeyErr.SameAccountRetryDelay)
 }
+
+func TestIsOpenAIWSRateLimitError_CreditBalanceExhaustedAndInsufficientQuota(t *testing.T) {
+	tests := []struct {
+		name    string
+		code    string
+		errType string
+		msg     string
+		want    bool
+	}{
+		{
+			name:    "credit_balance_exhausted with insufficient_quota type",
+			code:    "credit_balance_exhausted",
+			errType: "insufficient_quota",
+			msg:     "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/.",
+			want:    true,
+		},
+		{
+			name: "credit_balance_exhausted code only",
+			code: "credit_balance_exhausted",
+			want: true,
+		},
+		{
+			name:    "insufficient_quota type only",
+			errType: "insufficient_quota",
+			want:    true,
+		},
+		{
+			name:    "invalid_request_error is not rate limit",
+			code:    "invalid_value",
+			errType: "invalid_request_error",
+			msg:     "Unsupported parameter",
+			want:    false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, isOpenAIWSRateLimitError(tt.code, tt.errType, tt.msg))
+		})
+	}
+}
+
+func TestOpenAIWSErrorClassificationAndStatus_CreditBalanceExhausted(t *testing.T) {
+	payload := []byte(`{"type":"error","error":{"type":"insufficient_quota","code":"credit_balance_exhausted","message":"You have no credits remaining."}}`)
+
+	reason, canFallback := classifyOpenAIWSErrorEvent(payload)
+	require.Equal(t, "upstream_rate_limited", reason)
+	require.False(t, canFallback)
+	require.Equal(t, http.StatusTooManyRequests, openAIWSErrorHTTPStatus(payload))
+	require.Equal(t, http.StatusTooManyRequests, openAIStreamFailedEventSemanticStatus(payload, "You have no credits remaining."))
+}
+
+func TestPersistOpenAIWSRateLimitSignal_CreditBalanceExhaustedRateLimitsAPIKeyAccount(t *testing.T) {
+	repo := &openAIWSRateLimitSignalRepo{}
+	svc := &OpenAIGatewayService{
+		accountRepo:      repo,
+		rateLimitService: NewRateLimitService(repo, nil, nil, nil, nil),
+	}
+	account := &Account{
+		ID:       109,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+	}
+	payload := []byte(`{"type":"error","error":{"type":"insufficient_quota","code":"credit_balance_exhausted","message":"You have no credits remaining."}}`)
+
+	before := time.Now()
+	svc.persistOpenAIWSRateLimitSignal(
+		context.Background(),
+		account,
+		nil,
+		payload,
+		"credit_balance_exhausted",
+		"insufficient_quota",
+		"You have no credits remaining.",
+		"gpt-5.4",
+	)
+
+	require.Len(t, repo.rateLimitCalls, 1)
+	require.True(t, repo.rateLimitCalls[0].After(before), "expected future fallback cooldown timestamp")
+}

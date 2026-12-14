@@ -1711,7 +1711,10 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		}
 	}
 	switch {
-	case strings.Contains(combined, "rate_limit"):
+	case strings.Contains(combined, "rate_limit") ||
+		strings.Contains(errType, "insufficient_quota") ||
+		strings.Contains(code, "insufficient_quota") ||
+		strings.Contains(code, "credit_balance_exhausted"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "invalid_request"):
 		return http.StatusBadRequest

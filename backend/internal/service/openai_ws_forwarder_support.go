@@ -752,10 +752,16 @@ func isOpenAIWSRateLimitError(codeRaw, errTypeRaw, msgRaw string) bool {
 	errType := strings.ToLower(strings.TrimSpace(errTypeRaw))
 	msg := strings.ToLower(strings.TrimSpace(msgRaw))
 
-	if strings.Contains(errType, "rate_limit") || strings.Contains(errType, "usage_limit") {
+	if strings.Contains(errType, "rate_limit") ||
+		strings.Contains(errType, "usage_limit") ||
+		strings.Contains(errType, "insufficient_quota") ||
+		strings.Contains(errType, "credit_balance_exhausted") {
 		return true
 	}
-	if strings.Contains(code, "rate_limit") || strings.Contains(code, "usage_limit") || strings.Contains(code, "insufficient_quota") {
+	if strings.Contains(code, "rate_limit") ||
+		strings.Contains(code, "usage_limit") ||
+		strings.Contains(code, "insufficient_quota") ||
+		strings.Contains(code, "credit_balance_exhausted") {
 		return true
 	}
 	if strings.Contains(msg, "usage limit") && strings.Contains(msg, "reached") {
