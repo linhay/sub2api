@@ -90,6 +90,24 @@ func TestIsGrokContentPolicyRejection(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "xai refusal phrase is request scoped",
+			status: http.StatusForbidden,
+			body:   `{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`,
+			want:   true,
+		},
+		{
+			name:   "xai refusal phrase with curly apostrophe is request scoped",
+			status: http.StatusForbidden,
+			body:   `{"error":{"message":"I’m sorry, I can’t help with that request."}}`,
+			want:   true,
+		},
+		{
+			name:   "structured account code overrides refusal phrase",
+			status: http.StatusForbidden,
+			body:   `{"error":{"code":"account_suspended","message":"I'm sorry, I can't help with that request."}}`,
+			want:   false,
+		},
+		{
 			name:   "permission-denied entitlement stays on the account path",
 			status: http.StatusForbidden,
 			body:   `{"code":"permission-denied","error":"Access to the chat endpoint is denied"}`,
@@ -221,6 +239,38 @@ func TestGrokContentPolicy403SharedErrorFallbackDoesNotMutate(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, recorder.Code)
 	require.Contains(t, recorder.Body.String(), "invalid_request_error")
 
+	require.Zero(t, repo.tempUnschedCalls)
+	require.Zero(t, repo.rateLimitedCalls)
+	require.Zero(t, repo.updateCalls)
+}
+
+func TestGrokRefusalPhrase403ReturnsClient403WithoutFailoverOrMutation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	body := []byte(`{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`)
+	repo := &grokQuotaAccountRepo{}
+	svc := &OpenAIGatewayService{
+		accountRepo:      repo,
+		rateLimitService: NewRateLimitService(repo, nil, nil, nil, nil),
+	}
+	account := &Account{ID: 4721, Platform: PlatformGrok, Type: AccountTypeOAuth}
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusForbidden,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(string(body))),
+	}
+
+	require.False(t, svc.shouldFailoverGrokUpstreamError(account, http.StatusForbidden, body))
+	require.Nil(t, svc.failoverOpenAIUpstreamHTTPError(context.Background(), c, account, resp, body, "I'm sorry, I can't help with that request.", "grok-4.5"))
+
+	_, err := svc.handleErrorResponse(context.Background(), resp, c, account, nil, "grok-4.5")
+	require.Error(t, err)
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "invalid_request_error")
+	require.Contains(t, recorder.Body.String(), "I'm sorry, I can't help with that request.")
 	require.Zero(t, repo.tempUnschedCalls)
 	require.Zero(t, repo.rateLimitedCalls)
 	require.Zero(t, repo.updateCalls)

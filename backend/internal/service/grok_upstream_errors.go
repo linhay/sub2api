@@ -152,9 +152,11 @@ func grokContentPolicyMessage(value string) bool {
 	if lower == "" {
 		return false
 	}
+	lower = strings.ReplaceAll(lower, "\u2019", "'")
 
-	// xAI's media safety responses use these exact phrases. They are specific
-	// enough not to classify a generic account-policy or entitlement message.
+	// xAI's media and chat safety responses use these exact phrases. They are
+	// specific enough not to classify a generic account-policy or entitlement
+	// message.
 	for _, phrase := range []string{
 		"the moderation feature is not available",
 		"image is sensitive",
@@ -177,6 +179,8 @@ func grokContentPolicyMessage(value string) bool {
 		"input violates content policy",
 		"input violates policy",
 		"violates usage guidelines",
+		"i'm sorry, i can't help with that request",
+		"i'm sorry, i cannot help with that request",
 	} {
 		if strings.Contains(lower, phrase) {
 			return true

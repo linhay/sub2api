@@ -105,7 +105,7 @@ var grokUnclassifiedForbiddenBodies = []struct {
 	body string
 }{
 	{name: "empty body", body: ""},
-	{name: "flat refusal", body: `{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`},
+	{name: "flat permission denied", body: `{"code":"permission-denied","error":"Request could not be completed."}`},
 	{name: "unknown structured body", body: `{"error":{"message":"upstream returned an unknown response"}}`},
 	{name: "plain text", body: "Forbidden"},
 }
@@ -293,10 +293,10 @@ func TestGrokUnclassifiedForbiddenHonorsTemporaryRule(t *testing.T) {
 	account.Credentials["temp_unschedulable_enabled"] = true
 	account.Credentials["temp_unschedulable_rules"] = []any{map[string]any{
 		"error_code":       float64(http.StatusForbidden),
-		"keywords":         []any{"can't help with that request"},
+		"keywords":         []any{"could not be completed"},
 		"duration_minutes": float64(7),
 	}}
-	upstream := grokForbiddenUpstream(`{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`, nil)
+	upstream := grokForbiddenUpstream(`{"code":"permission-denied","error":"Request could not be completed."}`, nil)
 	svc, repo := newGrokForbiddenTestService(account, upstream)
 	before := time.Now()
 
@@ -327,7 +327,7 @@ func TestGrokUnclassifiedForbiddenPoolModeKeepsRetry(t *testing.T) {
 			"pool_mode": true,
 		},
 	}
-	upstream := grokForbiddenUpstream(`{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`, nil)
+	upstream := grokForbiddenUpstream(`{"code":"permission-denied","error":"Request could not be completed."}`, nil)
 	svc, repo := newGrokForbiddenTestService(account, upstream)
 
 	_, err := svc.forwardGrokResponses(context.Background(), c, account, requestBody, "grok", false, time.Now())
@@ -416,11 +416,12 @@ func TestIsGrokUnclassifiedForbidden(t *testing.T) {
 	}{
 		{name: "empty body", status: http.StatusForbidden, want: true},
 		{name: "whitespace body", status: http.StatusForbidden, body: " \n", want: true},
-		{name: "flat refusal", status: http.StatusForbidden, body: `{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`, want: true},
+		{name: "flat permission denied", status: http.StatusForbidden, body: `{"code":"permission-denied","error":"Request could not be completed."}`, want: true},
 		{name: "unknown structured body", status: http.StatusForbidden, body: `{"error":{"message":"upstream returned an unknown response"}}`, want: true},
 		{name: "html page", status: http.StatusForbidden, body: "<html><body>403 Forbidden</body></html>", want: true},
 		{name: "handshake error text", status: http.StatusForbidden, body: "expected handshake response status code 101 but got 403", want: true},
 		{name: "content policy has its own class", status: http.StatusForbidden, body: `{"error":{"code":"new_sensitive","message":"text is sensitive"}}`},
+		{name: "refusal phrase has its own content policy class", status: http.StatusForbidden, body: `{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`},
 		{name: "account suspended", status: http.StatusForbidden, body: `{"error":{"code":"account_suspended","message":"account suspended"}}`},
 		{name: "subscription required", status: http.StatusForbidden, body: `{"error":{"message":"subscription required"}}`},
 		{name: "not entitled", status: http.StatusForbidden, body: `{"error":{"code":"not_entitled"}}`},
@@ -441,7 +442,7 @@ func TestIsGrokUnclassifiedForbidden(t *testing.T) {
 }
 
 func TestShouldFailoverGrokUnclassifiedForbidden(t *testing.T) {
-	refusal := []byte(`{"code":"permission-denied","error":"I'm sorry, I can't help with that request."}`)
+	unclassified := []byte(`{"code":"permission-denied","error":"Request could not be completed."}`)
 	svc := &OpenAIGatewayService{}
 	oauth := &Account{ID: 8201, Platform: PlatformGrok, Type: AccountTypeOAuth}
 	pool := &Account{ID: 8202, Platform: PlatformGrok, Type: AccountTypeAPIKey, Credentials: map[string]any{"pool_mode": true}}
@@ -449,7 +450,7 @@ func TestShouldFailoverGrokUnclassifiedForbidden(t *testing.T) {
 		"temp_unschedulable_enabled": true,
 		"temp_unschedulable_rules": []any{map[string]any{
 			"error_code":       float64(http.StatusForbidden),
-			"keywords":         []any{"can't help with that request"},
+			"keywords":         []any{"could not be completed"},
 			"duration_minutes": float64(7),
 		}},
 	}}
@@ -462,11 +463,11 @@ func TestShouldFailoverGrokUnclassifiedForbidden(t *testing.T) {
 		}},
 	}}
 
-	require.False(t, svc.shouldFailoverGrokUpstreamError(oauth, http.StatusForbidden, refusal))
+	require.False(t, svc.shouldFailoverGrokUpstreamError(oauth, http.StatusForbidden, unclassified))
 	require.False(t, svc.shouldFailoverGrokUpstreamError(oauth, http.StatusForbidden, nil))
-	require.False(t, svc.shouldFailoverGrokUpstreamError(unmatchedRule, http.StatusForbidden, refusal))
-	require.True(t, svc.shouldFailoverGrokUpstreamError(pool, http.StatusForbidden, refusal))
-	require.True(t, svc.shouldFailoverGrokUpstreamError(ruled, http.StatusForbidden, refusal))
+	require.False(t, svc.shouldFailoverGrokUpstreamError(unmatchedRule, http.StatusForbidden, unclassified))
+	require.True(t, svc.shouldFailoverGrokUpstreamError(pool, http.StatusForbidden, unclassified))
+	require.True(t, svc.shouldFailoverGrokUpstreamError(ruled, http.StatusForbidden, unclassified))
 	require.True(t, svc.shouldFailoverGrokUpstreamError(oauth, http.StatusForbidden, []byte("<!DOCTYPE html><html></html>")))
 	require.True(t, svc.shouldFailoverGrokUpstreamError(oauth, http.StatusForbidden, []byte("error code: 1010")))
 	require.True(t, svc.shouldFailoverGrokUpstreamError(oauth, http.StatusForbidden, []byte(`{"error":{"message":"subscription required"}}`)))
