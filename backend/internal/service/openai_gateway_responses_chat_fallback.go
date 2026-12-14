@@ -67,11 +67,11 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 			responsesReq.Reasoning.Effort = gjson.GetBytes(body, "reasoning.effort").String()
 		}
 	}
-	body, solChanged, solErr := fallbackSolNone(body, upstreamModel)
-	if solErr != nil {
-		return nil, solErr
+	body, effortChanged, effortErr := fallbackUnsupportedEffort(account, body, upstreamModel)
+	if effortErr != nil {
+		return nil, effortErr
 	}
-	if solChanged && responsesReq.Reasoning != nil {
+	if effortChanged && responsesReq.Reasoning != nil {
 		responsesReq.Reasoning.Effort = gjson.GetBytes(body, "reasoning.effort").String()
 	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {

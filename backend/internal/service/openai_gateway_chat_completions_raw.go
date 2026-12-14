@@ -84,9 +84,9 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	// 2. Resolve model mapping (same as ForwardAsChatCompletions)
 	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
-	body, solChanged, solErr := fallbackSolNone(body, upstreamModel)
-	if solErr != nil {
-		return nil, solErr
+	body, effortChanged, effortErr := fallbackUnsupportedEffort(account, body, upstreamModel)
+	if effortErr != nil {
+		return nil, effortErr
 	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -128,7 +128,7 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	}
 
 	// 4. Apply OpenAI fast policy on the CC body
-	if solChanged || openai.GPT63ModelID(upstreamModel) != "" {
+	if effortChanged || openai.GPT63ModelID(upstreamModel) != "" {
 		normalized, _, err := normalizeGPT6ResponsesSampling(upstreamBody, upstreamModel)
 		if err != nil {
 			return nil, err

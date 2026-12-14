@@ -48,10 +48,10 @@ func TestGPT63PublicPersistentReasoning(t *testing.T) {
 
 	frame := []byte(`{"type":"response.create","reasoning":{"experimental":{"persistent":{"deadline":"24h"},"other":true}}}`)
 	hooks := &OpenAIWSIngressHooks{MaxReasoningEffort: "high", MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDowngrade}
-	got, err := enforceOpenAIWSGPT63PersistentCeiling(frame, model, hooks)
+	got, err := normalizeWSReasoningAfterMapping(nil, frame, model, hooks)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"high","experimental":{"other":true}}}`, string(got))
-	unchanged, err := enforceOpenAIWSGPT63PersistentCeiling(frame, "gpt-6.2-astra", hooks)
+	unchanged, err := normalizeWSReasoningAfterMapping(nil, frame, "gpt-6.2-astra", hooks)
 	require.NoError(t, err)
 	require.Equal(t, frame, unchanged)
 }
@@ -194,7 +194,7 @@ func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
 		MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDowngrade,
 		ReasoningEffortMappings:     []ReasoningEffortMapping{{From: "low", To: "medium"}},
 	}
-	wsDowngraded, err := enforceOpenAIWSGPT63PersistentCeiling(wsOmittedModel, base, wsHooksDowngrade)
+	wsDowngraded, err := normalizeWSReasoningAfterMapping(nil, wsOmittedModel, base, wsHooksDowngrade)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"response.create","previous_response_id":"resp_1","reasoning":{"effort":"high"},"input":"keep going"}`, string(wsDowngraded))
 
@@ -202,12 +202,12 @@ func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
 		MaxReasoningEffort:          "high",
 		MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDeny,
 	}
-	_, err = enforceOpenAIWSGPT63PersistentCeiling(wsOmittedModel, base, wsHooksDeny)
+	_, err = normalizeWSReasoningAfterMapping(nil, wsOmittedModel, base, wsHooksDeny)
 	require.Error(t, err)
 	require.True(t, IsReasoningEffortPolicyDenied(err))
 
 	wsNoDoubleMap := []byte(`{"type":"response.create","model":"gpt-6.3-astra","reasoning":{"effort":"low"},"input":"hi"}`)
-	wsUnchanged, err := enforceOpenAIWSGPT63PersistentCeiling(wsNoDoubleMap, base, wsHooksDowngrade)
+	wsUnchanged, err := normalizeWSReasoningAfterMapping(nil, wsNoDoubleMap, base, wsHooksDowngrade)
 	require.NoError(t, err)
 	require.JSONEq(t, string(wsNoDoubleMap), string(wsUnchanged))
 
@@ -309,10 +309,10 @@ func TestGPT63IdentityEffortSamplingAndNoUltrafast(t *testing.T) {
 	}
 }
 
-func TestGPT63CompatHTTPRejectsDisabledReasoning(t *testing.T) {
+func TestGPT63CompatHTTPFallsBackToLowest(t *testing.T) {
 	const model = "gpt-6.3-astra"
 	for _, protocol := range []string{"chat", "responses", "messages"} {
-		for _, effort := range []string{"none", "minimal"} {
+		for _, effort := range []string{"none", "minimal", "bogus"} {
 			t.Run(protocol+"_"+effort, func(t *testing.T) {
 				var body string
 				switch protocol {
@@ -326,8 +326,9 @@ func TestGPT63CompatHTTPRejectsDisabledReasoning(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(recorder)
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/"+protocol, strings.NewReader(body))
-				account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"public": model}}}
-				svc := &OpenAIGatewayService{cfg: &config.Config{}}
+				account := rawGPT56ResponsesAPIKeyAccount("public", model)
+				capture := &httpUpstreamRecorder{err: errors.New("capture")}
+				svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: capture}
 				var err error
 				switch protocol {
 				case "chat":
@@ -337,8 +338,9 @@ func TestGPT63CompatHTTPRejectsDisabledReasoning(t *testing.T) {
 				case "messages":
 					_, err = svc.forwardAnthropicViaRawChatCompletions(context.Background(), c, account, []byte(body), "")
 				}
-				require.ErrorContains(t, err, "does not support reasoning effort")
-				require.Equal(t, http.StatusBadRequest, recorder.Code)
+				require.Error(t, err)
+				require.Len(t, capture.requests, 1)
+				require.Contains(t, string(capture.lastBody), `"reasoning_effort":"low"`)
 			})
 		}
 	}
@@ -348,14 +350,15 @@ func TestGPT63WebSocketResolvedModel(t *testing.T) {
 	const dated = "gpt-6.3-astra-2026-12-11"
 	for _, effort := range []string{"none", "minimal"} {
 		body := []byte(fmt.Sprintf(`{"type":"response.create","reasoning":{"effort":%q}}`, effort))
-		_, err := enforceOpenAIWSGPT63PersistentCeiling(body, dated, nil)
-		require.ErrorContains(t, err, "does not support reasoning effort")
+		got, err := normalizeWSReasoningAfterMapping(nil, body, dated, nil)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"low"}}`, string(got))
 	}
 	body := []byte(`{"type":"response.create","temperature":0.4,"reasoning":{"effort":"disabled"}}`)
-	normalized, err := enforceOpenAIWSGPT63PersistentCeiling(body, dated, nil)
+	normalized, err := normalizeWSReasoningAfterMapping(nil, body, dated, nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"response.create","reasoning":{"effort":"disabled"}}`, string(normalized))
-	unchanged, err := enforceOpenAIWSGPT63PersistentCeiling(body, "gpt-4o", nil)
+	unchanged, err := normalizeWSReasoningAfterMapping(nil, body, "gpt-4o", nil)
 	require.NoError(t, err)
 	require.Equal(t, body, unchanged)
 }
@@ -380,18 +383,16 @@ func TestGPT63NativeResponsesOutbound(t *testing.T) {
 				capture := &httpUpstreamRecorder{err: errors.New("capture outbound request")}
 				gateway := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: capture}
 				request := adaptiveProtocolTestContext("/v1/responses", body)
-				_, err := gateway.Forward(context.Background(), request, account, body)
+				_, _ = gateway.Forward(context.Background(), request, account, body)
+				want := effort
 				if effort == "none" || effort == "minimal" {
-					require.Empty(t, capture.requests)
-					require.ErrorContains(t, err, "does not support reasoning effort")
-					require.Equal(t, http.StatusBadRequest, request.Writer.Status())
-					return
+					want = "low"
 				}
 				require.NotNil(t, capture.lastReq)
 				var outbound map[string]any
 				require.NoError(t, json.Unmarshal(capture.lastBody, &outbound))
 				require.Equal(t, dated, outbound["model"])
-				require.Equal(t, effort, outbound["reasoning"].(map[string]any)["effort"])
+				require.Equal(t, want, outbound["reasoning"].(map[string]any)["effort"])
 				require.Equal(t, []any{"reasoning.encrypted_content"}, outbound["include"])
 				for _, key := range []string{"temperature", "top_p", "logprobs", "top_logprobs"} {
 					require.NotContains(t, outbound, key)

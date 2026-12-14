@@ -55,7 +55,7 @@ func TestResponsesSolToolsCapabilityFailover(t *testing.T) {
 	}
 }
 
-func TestResponsesInvalidReasoningDoesNotFailover(t *testing.T) {
+func TestResponsesEffortFallbackPreservesToolFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct{ model, effort string }{
 		{"gpt-6.1-sol", "minimal"},
@@ -72,9 +72,9 @@ func TestResponsesInvalidReasoningDoesNotFailover(t *testing.T) {
 			_, err := svc.forwardResponsesViaRawChatCompletions(context.Background(), c, account, []byte(body), time.Now())
 
 			var failover *UpstreamFailoverError
-			require.ErrorContains(t, err, tc.model+" does not support reasoning effort")
-			require.False(t, errors.As(err, &failover))
-			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.ErrorAs(t, err, &failover)
+			require.True(t, failover.ShouldRetryNextAccount())
+			require.Empty(t, rec.Body.String())
 			require.Empty(t, upstream.requests)
 		})
 	}

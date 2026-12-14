@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -67,10 +66,10 @@ func TestGPT62IdentityEffortAndSampling(t *testing.T) {
 	}
 }
 
-func TestGPT62CompatHTTPRejectsDisabledReasoning(t *testing.T) {
+func TestGPT62CompatHTTPFallsBackToLowest(t *testing.T) {
 	for _, model := range []string{"gpt-6.2-sol", "gpt-6.2-astra"} {
 		for _, protocol := range []string{"chat", "responses", "messages"} {
-			for _, effort := range []string{"none", "minimal"} {
+			for _, effort := range []string{"none", "minimal", "bogus"} {
 				t.Run(model+protocol+effort, func(t *testing.T) {
 					var body string
 					switch protocol {
@@ -84,8 +83,9 @@ func TestGPT62CompatHTTPRejectsDisabledReasoning(t *testing.T) {
 					recorder := httptest.NewRecorder()
 					c, _ := gin.CreateTestContext(recorder)
 					c.Request = httptest.NewRequest(http.MethodPost, "/v1/"+protocol, strings.NewReader(body))
-					account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"model_mapping": map[string]any{"public": model}}}
-					svc := &OpenAIGatewayService{cfg: &config.Config{}}
+					account := rawGPT56ResponsesAPIKeyAccount("public", model)
+					capture := &httpUpstreamRecorder{err: errors.New("capture")}
+					svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: capture}
 					var err error
 					switch protocol {
 					case "chat":
@@ -95,8 +95,9 @@ func TestGPT62CompatHTTPRejectsDisabledReasoning(t *testing.T) {
 					case "messages":
 						_, err = svc.forwardAnthropicViaRawChatCompletions(context.Background(), c, account, []byte(body), "")
 					}
-					require.ErrorContains(t, err, "does not support reasoning effort")
-					require.Equal(t, http.StatusBadRequest, recorder.Code)
+					require.Error(t, err)
+					require.Len(t, capture.requests, 1)
+					require.Contains(t, string(capture.lastBody), `"reasoning_effort":"low"`)
 				})
 			}
 		}

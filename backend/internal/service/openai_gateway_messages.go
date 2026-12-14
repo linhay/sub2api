@@ -98,10 +98,6 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// 2. Model mapping
 	billingModel := resolveOpenAIForwardModel(account, normalizedModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
-	if err := validateGPT61RawEffort(body, upstreamModel); err != nil {
-		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
-		return nil, err
-	}
 	promptCacheKey = strings.TrimSpace(promptCacheKey)
 	apiKeyID := getAPIKeyIDFromContext(c)
 	anthropicDigestChain := ""
@@ -334,11 +330,11 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		}
 	}
 
-	responsesBody, solChanged, solErr := fallbackSolNone(responsesBody, upstreamModel)
-	if solErr != nil {
-		return nil, solErr
+	responsesBody, effortChanged, effortErr := fallbackUnsupportedEffort(account, responsesBody, upstreamModel)
+	if effortErr != nil {
+		return nil, effortErr
 	}
-	if solChanged && responsesReq.Reasoning != nil {
+	if effortChanged && responsesReq.Reasoning != nil {
 		responsesReq.Reasoning.Effort = gjson.GetBytes(responsesBody, "reasoning.effort").String()
 	}
 	if err := validateGPT61CompatRequest(responsesBody, upstreamModel); err != nil {

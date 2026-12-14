@@ -577,7 +577,7 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 		return effective, effective != original, nil
 	}
 
-	result, changed, err := rewriteReasoningEfforts(body, requestModel, evaluateEffort)
+	result, changed, err := rewriteReasoningEfforts(body, requestModel, false, evaluateEffort)
 	if err != nil {
 		return body, false, err
 	}
@@ -607,7 +607,7 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 	return result, changed, nil
 }
 
-func rewriteReasoningEfforts(body []byte, requestModel string, evaluateEffort func(string) (string, bool, error)) ([]byte, bool, error) {
+func rewriteReasoningEfforts(body []byte, requestModel string, includeUnknown bool, evaluateEffort func(string) (string, bool, error)) ([]byte, bool, error) {
 	result := body
 	changed := false
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
@@ -662,7 +662,7 @@ func rewriteReasoningEfforts(body []byte, requestModel string, evaluateEffort fu
 				if original == "" {
 					return true
 				}
-				if normalizeReasoningEffortMappingSource(original) != "" || isGPT63PersistentEffort(requestModel, original) {
+				if includeUnknown || normalizeReasoningEffortMappingSource(original) != "" || isGPT63PersistentEffort(requestModel, original) {
 					lastIdx = curIdx
 					lastEffort = original
 				}
@@ -701,11 +701,11 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 	return payload, nil
 }
 
-// enforceOpenAIWSGPT63PersistentCeiling enforces max_reasoning_effort on GPT-6.3
+// normalizeWSReasoningAfterMapping enforces max_reasoning_effort on GPT-6.3
 // Persistent mode ("disabled") once the frame's effective model is resolved
 // (after session-model inheritance or channel/account model_mapping).
-func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
-	normalized, err := normalizeMappedResponsesRequest(payload, model)
+func normalizeWSReasoningAfterMapping(account *Account, payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
+	normalized, err := normalizeMappedResponsesRequest(account, payload, model)
 	if err != nil {
 		return payload, err
 	}

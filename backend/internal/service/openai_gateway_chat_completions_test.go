@@ -1793,7 +1793,7 @@ func TestGPT6MappedCompatibilityBridgesKeepReasoningAndTools(t *testing.T) {
 	}
 }
 
-func TestGPT61SolRejectsMinimalBeforeForwarding(t *testing.T) {
+func TestGPT61SolStrictValidationAndToolRestriction(t *testing.T) {
 	for _, body := range []string{
 		`{"model":"public","reasoning_effort":"minimal"}`,
 		`{"model":"public","reasoning":{"effort":"minimal"}}`,
@@ -1803,7 +1803,7 @@ func TestGPT61SolRejectsMinimalBeforeForwarding(t *testing.T) {
 		require.Error(t, validateGPT61CompatRequest([]byte(body), "gpt-6.1-sol"))
 		require.NoError(t, validateGPT61CompatRequest([]byte(body), "gpt-6-sol"))
 	}
-	for _, field := range []string{`"reasoning_effort":"minimal"`, `"tools":[{"type":"function","function":{"name":"lookup"}}]`} {
+	for _, field := range []string{`"tools":[{"type":"function","function":{"name":"lookup"}}]`} {
 		body := []byte(`{"model":"public",` + field + `,"messages":[{"role":"user","content":"hello"}]}`)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -1844,16 +1844,14 @@ func TestGPT61SolMessagesEffortAliasesPreserveIntent(t *testing.T) {
 	}
 }
 
-func TestGPT61SolOnlyChatFallbackRejectsToolsAndMinimal(t *testing.T) {
+func TestGPT61SolOnlyChatFallbackRejectsTools(t *testing.T) {
 	for _, responses := range []bool{false, true} {
 		bodies := []string{
 			`{"model":"public","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`,
-			`{"model":"public","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"output_config":{"effort":"minimal"}}`,
 		}
 		if responses {
 			bodies = []string{
 				`{"model":"public","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`,
-				`{"model":"public","input":"hi","reasoning":{"effort":"minimal"}}`,
 			}
 		}
 		for _, body := range bodies {
@@ -1919,15 +1917,50 @@ func TestGPT61SolNoneMappedForwarding(t *testing.T) {
 
 func TestGPT61SolNoneWS(t *testing.T) {
 	frame := []byte(`{"type":"response.create","reasoning":{"effort":"none","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"none"}},{"type":"configuration_update","reasoning":{"effort":"none"}}]}`)
-	got, err := enforceOpenAIWSGPT63PersistentCeiling(frame, "openai/GPT-6.1-Sol", nil)
+	got, err := normalizeWSReasoningAfterMapping(nil, frame, "openai/GPT-6.1-Sol", nil)
 	require.NoError(t, err)
 	require.Equal(t, "low", gjson.GetBytes(got, "reasoning.effort").String())
 	require.Equal(t, "auto", gjson.GetBytes(got, "reasoning.summary").String())
 	require.Equal(t, "none", gjson.GetBytes(got, "input.0.reasoning.effort").String())
 	require.Equal(t, "low", gjson.GetBytes(got, "input.1.reasoning.effort").String())
 	for _, model := range []string{"gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-sol-preview"} {
-		unchanged, err := enforceOpenAIWSGPT63PersistentCeiling(frame, model, nil)
+		unchanged, err := normalizeWSReasoningAfterMapping(nil, frame, model, nil)
 		require.NoError(t, err)
 		require.Equal(t, frame, unchanged)
 	}
+}
+
+func TestFallbackUnsupportedEffort(t *testing.T) {
+	account := &Account{Platform: PlatformOpenAI}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+		"custom":   {ID: "custom", SupportedReasoningLevels: []string{"high", "medium"}},
+		"optional": {ID: "optional", SupportedReasoningLevels: []string{"low", "none"}},
+	}})
+	for _, tc := range []struct{ model, input, want string }{
+		{"custom", "none", "medium"}, {"custom", "max", "medium"}, {"custom", "unknown", "medium"},
+		{"custom", "high", "high"}, {"optional", "none", "none"}, {"optional", "high", "none"},
+		{"gpt-6.1-terra", "minimal", "none"}, {"gpt-6.2-astra", "minimal", "low"}, {"unlisted", "unknown", "low"},
+	} {
+		t.Run(tc.model+"/"+tc.input, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"reasoning_effort":%q}`, tc.input))
+			out, changed, err := fallbackUnsupportedEffort(account, body, tc.model)
+			require.NoError(t, err)
+			require.Equal(t, tc.input != tc.want, changed)
+			require.Equal(t, tc.want, gjson.GetBytes(out, "reasoning_effort").String())
+		})
+	}
+	body := []byte(`{"input":"hi"}`)
+	out, changed, err := fallbackUnsupportedEffort(account, body, "custom")
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, body, out)
+	encoded, err := json.Marshal(account.Extra)
+	require.NoError(t, err)
+	account.Extra = nil
+	require.NoError(t, json.Unmarshal(encoded, &account.Extra))
+	frame := []byte(`{"input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"configuration_update","reasoning":{"effort":"unknown"}}]}`)
+	out, err = normalizeWSReasoningAfterMapping(account, frame, "custom", nil)
+	require.NoError(t, err)
+	require.Equal(t, "max", gjson.GetBytes(out, "input.0.reasoning.effort").String())
+	require.Equal(t, "medium", gjson.GetBytes(out, "input.1.reasoning.effort").String())
 }

@@ -262,7 +262,7 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetry(
 		return currentBody, "", false
 	}
 	retryBody := ReplaceModelInBody(currentBody, fallbackModel)
-	retryBody, err := normalizeMappedResponsesRequest(retryBody, fallbackModel)
+	retryBody, err := normalizeMappedResponsesRequest(account, retryBody, fallbackModel)
 	if err != nil {
 		return currentBody, "", false
 	}
