@@ -102,6 +102,12 @@ func TestIsGrokContentPolicyRejection(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "xai refusal phrase with opening curly apostrophe and folded whitespace is request scoped",
+			status: http.StatusForbidden,
+			body:   "{\"error\":{\"message\":\"I‘m sorry, I can’t help with\\u000athat request.\"}}",
+			want:   true,
+		},
+		{
 			name:   "structured account code overrides refusal phrase",
 			status: http.StatusForbidden,
 			body:   `{"error":{"code":"account_suspended","message":"I'm sorry, I can't help with that request."}}`,
