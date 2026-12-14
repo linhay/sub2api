@@ -1832,7 +1832,29 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 	return replaceOpenAIRawInput(normalized, input, items), true, nil
 }
 
-func normalizeGPT63ResponsesRequest(body []byte, model string) ([]byte, error) {
+// Apply the fallback after group policy, preserving explicit mappings and denials.
+// Reuse the policy walker so only the active configuration_update is rewritten.
+func fallbackSolNone(body []byte, model string) ([]byte, bool, error) {
+	if !openai.IsGPT61SolModelSpelling(model) {
+		return body, false, nil
+	}
+	return rewriteReasoningEfforts(body, model, func(original string) (string, bool, error) {
+		if strings.EqualFold(original, "none") {
+			return "low", true, nil
+		}
+		return original, false, nil
+	})
+}
+
+func normalizeMappedResponsesRequest(body []byte, model string) ([]byte, error) {
+	if openai.IsGPT61SolModelSpelling(model) {
+		updated, changed, err := fallbackSolNone(body, model)
+		if err != nil || !changed {
+			return body, err
+		}
+		normalized, _, err := normalizeGPT6ResponsesSampling(updated, model)
+		return normalized, err
+	}
 	if openai.GPT63ModelID(model) == "" {
 		return body, nil
 	}
@@ -3377,7 +3399,7 @@ func usesLegacyOpenAIMaxEffort(model string) bool {
 // validateGPT61CompatRequest validates the converted request after model
 // mapping and reasoning effort policy application.
 func validateGPT61CompatRequest(body []byte, model string) error {
-	if err := validateGPT61RawEffort(body, model); err != nil {
+	if err := validateGPT61EffortFields(body, model, false); err != nil {
 		return err
 	}
 	if gjson.GetBytes(body, "thinking.type").String() == "disabled" {
@@ -3387,16 +3409,29 @@ func validateGPT61CompatRequest(body []byte, model string) error {
 }
 
 func validateGPT61RawEffort(body []byte, model string) error {
-	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "" {
+	return validateGPT61EffortFields(body, model, true)
+}
+
+func validateGPT61EffortFields(body []byte, model string, deferSolNone bool) error {
+	sol := openai.IsGPT61SolModelSpelling(model)
+	if !sol && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "" {
 		return nil
 	}
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
-		if err := openai.ValidateGPT61ReasoningEffort(model, gjson.GetBytes(body, path).String()); err != nil {
+		effort := gjson.GetBytes(body, path).String()
+		// Messages must evaluate the original selection before applying the Sol fallback.
+		if deferSolNone && sol && strings.EqualFold(strings.TrimSpace(effort), "none") {
+			continue
+		}
+		if err := openai.ValidateGPT61ReasoningEffort(model, effort); err != nil {
 			return err
 		}
 	}
 	requestedModel := openai.CanonicalizeOpenAIModelAliasSpelling(gjson.GetBytes(body, "model").String())
 	for _, effort := range []string{"none", "minimal"} {
+		if effort == "none" && sol && deferSolNone {
+			continue
+		}
 		if strings.HasSuffix(strings.ToLower(requestedModel), "-"+effort) {
 			return openai.ValidateGPT61ReasoningEffort(model, effort)
 		}

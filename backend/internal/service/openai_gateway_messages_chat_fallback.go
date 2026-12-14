@@ -105,6 +105,10 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 			chatBody = policyBody
 		}
 	}
+	chatBody, _, solErr := fallbackSolNone(chatBody, upstreamModel)
+	if solErr != nil {
+		return nil, solErr
+	}
 	if err := validateGPT61CompatRequest(chatBody, upstreamModel); err != nil {
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

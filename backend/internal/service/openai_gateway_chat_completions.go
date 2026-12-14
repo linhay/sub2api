@@ -203,6 +203,13 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// derive a stable seed from the final upstream model family.
 	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
 	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+	body, solChanged, solErr := fallbackSolNone(body, upstreamModel)
+	if solErr != nil {
+		return nil, solErr
+	}
+	if solChanged {
+		chatReq.ReasoningEffort = firstNonEmpty(gjson.GetBytes(body, "reasoning_effort").String(), gjson.GetBytes(body, "reasoning.effort").String())
+	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

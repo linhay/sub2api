@@ -334,6 +334,13 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		}
 	}
 
+	responsesBody, solChanged, solErr := fallbackSolNone(responsesBody, upstreamModel)
+	if solErr != nil {
+		return nil, solErr
+	}
+	if solChanged && responsesReq.Reasoning != nil {
+		responsesReq.Reasoning.Effort = gjson.GetBytes(responsesBody, "reasoning.effort").String()
+	}
 	if err := validateGPT61CompatRequest(responsesBody, upstreamModel); err != nil {
 		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

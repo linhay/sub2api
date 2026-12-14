@@ -577,6 +577,37 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 		return effective, effective != original, nil
 	}
 
+	result, changed, err := rewriteReasoningEfforts(body, requestModel, evaluateEffort)
+	if err != nil {
+		return body, false, err
+	}
+	// 公开 Responses API 用独立的持久推理配置，降档时不能同时保留该配置和固定档位。
+	const persistentPath = "reasoning.experimental.persistent"
+	if hasMax && openai.GPT63ModelID(requestModel) != "" && gjson.GetBytes(result, persistentPath).IsObject() {
+		if deny {
+			return body, false, &ReasoningEffortOverLimitError{Requested: "persistent", Max: canonicalMax}
+		}
+		updated, err := sjson.DeleteBytes(result, persistentPath)
+		if err != nil {
+			return body, false, err
+		}
+		if len(gjson.GetBytes(updated, "reasoning.experimental").Map()) == 0 {
+			updated, err = sjson.DeleteBytes(updated, "reasoning.experimental")
+			if err != nil {
+				return body, false, err
+			}
+		}
+		result, err = sjson.SetBytes(updated, "reasoning.effort", canonicalMax)
+		if err != nil {
+			return body, false, err
+		}
+		changed = true
+	}
+
+	return result, changed, nil
+}
+
+func rewriteReasoningEfforts(body []byte, requestModel string, evaluateEffort func(string) (string, bool, error)) ([]byte, bool, error) {
 	result := body
 	changed := false
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
@@ -602,29 +633,6 @@ func applyReasoningEffortPolicy(body []byte, modelOverride, maxEffort string, ma
 			continue
 		}
 		result = updated
-		changed = true
-	}
-
-	// 公开 Responses API 用独立的持久推理配置，降档时不能同时保留该配置和固定档位。
-	const persistentPath = "reasoning.experimental.persistent"
-	if hasMax && openai.GPT63ModelID(requestModel) != "" && gjson.GetBytes(result, persistentPath).IsObject() {
-		if deny {
-			return body, false, &ReasoningEffortOverLimitError{Requested: "persistent", Max: canonicalMax}
-		}
-		updated, err := sjson.DeleteBytes(result, persistentPath)
-		if err != nil {
-			return body, false, err
-		}
-		if len(gjson.GetBytes(updated, "reasoning.experimental").Map()) == 0 {
-			updated, err = sjson.DeleteBytes(updated, "reasoning.experimental")
-			if err != nil {
-				return body, false, err
-			}
-		}
-		result, err = sjson.SetBytes(updated, "reasoning.effort", canonicalMax)
-		if err != nil {
-			return body, false, err
-		}
 		changed = true
 	}
 
@@ -697,7 +705,7 @@ func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHo
 // Persistent mode ("disabled") once the frame's effective model is resolved
 // (after session-model inheritance or channel/account model_mapping).
 func enforceOpenAIWSGPT63PersistentCeiling(payload []byte, model string, hooks *OpenAIWSIngressHooks) ([]byte, error) {
-	normalized, err := normalizeGPT63ResponsesRequest(payload, model)
+	normalized, err := normalizeMappedResponsesRequest(payload, model)
 	if err != nil {
 		return payload, err
 	}

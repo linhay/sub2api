@@ -58,7 +58,7 @@ func TestResponsesSolToolsCapabilityFailover(t *testing.T) {
 func TestResponsesInvalidReasoningDoesNotFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct{ model, effort string }{
-		{"gpt-6.1-sol", "none"},
+		{"gpt-6.1-sol", "minimal"},
 		{"gpt-6.1-terra", "minimal"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {

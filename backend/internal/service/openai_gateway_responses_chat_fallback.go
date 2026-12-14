@@ -67,6 +67,13 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 			responsesReq.Reasoning.Effort = gjson.GetBytes(body, "reasoning.effort").String()
 		}
 	}
+	body, solChanged, solErr := fallbackSolNone(body, upstreamModel)
+	if solErr != nil {
+		return nil, solErr
+	}
+	if solChanged && responsesReq.Reasoning != nil {
+		responsesReq.Reasoning.Effort = gjson.GetBytes(body, "reasoning.effort").String()
+	}
 	if err := validateGPT61CompatRequest(body, upstreamModel); err != nil {
 		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err

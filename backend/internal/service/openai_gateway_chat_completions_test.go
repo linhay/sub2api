@@ -1793,18 +1793,17 @@ func TestGPT6MappedCompatibilityBridgesKeepReasoningAndTools(t *testing.T) {
 	}
 }
 
-func TestGPT61SolRejectsDisabledReasoningBeforeForwarding(t *testing.T) {
+func TestGPT61SolRejectsMinimalBeforeForwarding(t *testing.T) {
 	for _, body := range []string{
-		`{"model":"public","reasoning_effort":"none"}`,
+		`{"model":"public","reasoning_effort":"minimal"}`,
 		`{"model":"public","reasoning":{"effort":"minimal"}}`,
-		`{"model":"public","output_config":{"effort":"none"}}`,
-		`{"model":"public","thinking":{"type":"disabled"}}`,
+		`{"model":"public","output_config":{"effort":"minimal"}}`,
 		`{"model":"gpt-6.1-sol-minimal"}`,
 	} {
 		require.Error(t, validateGPT61CompatRequest([]byte(body), "gpt-6.1-sol"))
 		require.NoError(t, validateGPT61CompatRequest([]byte(body), "gpt-6-sol"))
 	}
-	for _, field := range []string{`"reasoning_effort":"none"`, `"reasoning_effort":"minimal"`, `"tools":[{"type":"function","function":{"name":"lookup"}}]`} {
+	for _, field := range []string{`"reasoning_effort":"minimal"`, `"tools":[{"type":"function","function":{"name":"lookup"}}]`} {
 		body := []byte(`{"model":"public",` + field + `,"messages":[{"role":"user","content":"hello"}]}`)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
@@ -1845,16 +1844,16 @@ func TestGPT61SolMessagesEffortAliasesPreserveIntent(t *testing.T) {
 	}
 }
 
-func TestGPT61SolOnlyChatFallbackRejectsToolsAndDisabledReasoning(t *testing.T) {
+func TestGPT61SolOnlyChatFallbackRejectsToolsAndMinimal(t *testing.T) {
 	for _, responses := range []bool{false, true} {
 		bodies := []string{
 			`{"model":"public","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`,
-			`{"model":"public","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`,
+			`{"model":"public","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"output_config":{"effort":"minimal"}}`,
 		}
 		if responses {
 			bodies = []string{
 				`{"model":"public","input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`,
-				`{"model":"public","input":"hi","reasoning":{"effort":"none"}}`,
+				`{"model":"public","input":"hi","reasoning":{"effort":"minimal"}}`,
 			}
 		}
 		for _, body := range bodies {
@@ -1873,5 +1872,62 @@ func TestGPT61SolOnlyChatFallbackRejectsToolsAndDisabledReasoning(t *testing.T) 
 			require.Equal(t, http.StatusBadRequest, rec.Code)
 			require.Contains(t, rec.Body.String(), "gpt-6.1-sol")
 		}
+	}
+}
+
+func TestGPT61SolNoneMappedForwarding(t *testing.T) {
+	const model = "gpt-6.1-sol"
+	for _, chat := range []bool{true, false} {
+		for _, raw := range []bool{true, false} {
+			t.Run(fmt.Sprintf("chat=%t/raw=%t", chat, raw), func(t *testing.T) {
+				account := rawGPT56ResponsesAPIKeyAccount("public", model)
+				response := openAICompatSSECompletedResponse("resp_sol", model)
+				path := "reasoning.effort"
+				if raw {
+					account.Extra = map[string]any{openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceChatCompletions)}
+					response = &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"chat_sol","model":"gpt-6.1-sol","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`))}
+					path = "reasoning_effort"
+				}
+				upstream := &httpUpstreamRecorder{resp: response}
+				svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+				body := []byte(`{"model":"public","input":"hello","reasoning":{"effort":"none"}}`)
+				endpoint := "/v1/responses"
+				if chat {
+					body = []byte(`{"model":"public","messages":[{"role":"user","content":"hello"}],"reasoning_effort":" NONE "}`)
+					endpoint = "/v1/chat/completions"
+				}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+				SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+				var result *OpenAIForwardResult
+				var err error
+				if chat {
+					result, err = svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+				} else {
+					result, err = svc.Forward(context.Background(), c, account, body)
+				}
+				require.NoError(t, err)
+				require.Len(t, upstream.requests, 1)
+				require.Equal(t, model, gjson.GetBytes(upstream.lastBody, "model").String())
+				require.Equal(t, "low", gjson.GetBytes(upstream.lastBody, path).String())
+				require.Equal(t, "low", optionalStringValue(result.ReasoningEffort))
+				require.Equal(t, "none", optionalStringValue(CanonicalRequestedReasoningEffort(body)))
+			})
+		}
+	}
+}
+
+func TestGPT61SolNoneWS(t *testing.T) {
+	frame := []byte(`{"type":"response.create","reasoning":{"effort":"none","summary":"auto"},"input":[{"type":"configuration_update","reasoning":{"effort":"none"}},{"type":"configuration_update","reasoning":{"effort":"none"}}]}`)
+	got, err := enforceOpenAIWSGPT63PersistentCeiling(frame, "openai/GPT-6.1-Sol", nil)
+	require.NoError(t, err)
+	require.Equal(t, "low", gjson.GetBytes(got, "reasoning.effort").String())
+	require.Equal(t, "auto", gjson.GetBytes(got, "reasoning.summary").String())
+	require.Equal(t, "none", gjson.GetBytes(got, "input.0.reasoning.effort").String())
+	require.Equal(t, "low", gjson.GetBytes(got, "input.1.reasoning.effort").String())
+	for _, model := range []string{"gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-sol-preview"} {
+		unchanged, err := enforceOpenAIWSGPT63PersistentCeiling(frame, model, nil)
+		require.NoError(t, err)
+		require.Equal(t, frame, unchanged)
 	}
 }
