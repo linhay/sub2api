@@ -2644,7 +2644,8 @@ func TestOpenAIWSConnPool_SnapshotTransportMetrics(t *testing.T) {
 }
 
 func TestOpenAIWSConnPool_ProactiveMaxAgeRetiresBeforeSixtyMinutes(t *testing.T) {
-	require.Equal(t, 50*time.Minute, openAIWSConnMaxAge)
+	require.Equal(t, 45*time.Minute, openAIWSConnMaxAge)
+	require.Less(t, openAIWSConnMaxAge, 60*time.Minute)
 
 	cfg := &config.Config{}
 	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
