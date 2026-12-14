@@ -1889,7 +1889,7 @@ func TestGPT61SolNoneMappedForwarding(t *testing.T) {
 					path = "reasoning_effort"
 				}
 				upstream := &httpUpstreamRecorder{resp: response}
-				svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+				svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
 				body := []byte(`{"model":"public","input":"hello","reasoning":{"effort":"none"}}`)
 				endpoint := "/v1/responses"
 				if chat {
