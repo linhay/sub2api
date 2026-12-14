@@ -687,7 +687,13 @@ func isOpsClientCanceled(ctx context.Context, err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return true
 	}
-	return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+	if ctx == nil || !errors.Is(ctx.Err(), context.Canceled) || err == nil {
+		return false
+	}
+	// PostgreSQL reports a client-aborted query as a driver error instead of
+	// context.Canceled. Do not suppress unrelated database failures merely
+	// because the HTTP client disconnected at the same time.
+	return strings.Contains(strings.ToLower(err.Error()), "pq: canceling statement due to user request")
 }
 
 func (s *OpsService) GetErrorLogs(ctx context.Context, filter *OpsErrorLogFilter) (*OpsErrorLogList, error) {
