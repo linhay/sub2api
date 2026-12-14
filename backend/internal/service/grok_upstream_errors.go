@@ -152,7 +152,18 @@ func grokContentPolicyMessage(value string) bool {
 	if lower == "" {
 		return false
 	}
-	lower = strings.ReplaceAll(lower, "\u2019", "'")
+	// xAI has returned both straight and typographic apostrophes, and some
+	// gateways fold the sentence across line breaks. Normalize those harmless
+	// transport differences before applying the deliberately narrow matcher.
+	lower = strings.NewReplacer(
+		"\u2018", "'",
+		"\u2019", "'",
+		"\\u000a", " ",
+		"\\n", " ",
+		"\\r", " ",
+		"\\t", " ",
+	).Replace(lower)
+	lower = strings.Join(strings.Fields(lower), " ")
 
 	// xAI's media and chat safety responses use these exact phrases. They are
 	// specific enough not to classify a generic account-policy or entitlement
