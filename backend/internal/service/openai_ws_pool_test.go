@@ -2642,3 +2642,148 @@ func TestOpenAIWSConnPool_SnapshotTransportMetrics(t *testing.T) {
 	require.Equal(t, int64(2), snapshot.ProxyClientCacheMisses)
 	require.InDelta(t, 1.0/3.0, snapshot.TransportReuseRatio, 0.0001)
 }
+
+func TestOpenAIWSConnPool_ProactiveMaxAgeRetiresBeforeSixtyMinutes(t *testing.T) {
+	require.Equal(t, 50*time.Minute, openAIWSConnMaxAge)
+
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+
+	pool := newOpenAIWSConnPool(cfg)
+	dialer := &openAIWSCountingDialer{}
+	pool.setClientDialerForTest(dialer)
+	account := &Account{ID: 92, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	lease1, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+		Account: account,
+		WSURL:   "wss://example.com/v1/responses",
+	})
+	require.NoError(t, err)
+	oldConn := lease1.conn
+	oldID := lease1.ConnID()
+	lease1.Release()
+
+	// Age connection past openAIWSConnMaxAge while keeping lastCleanupAt recent
+	// (within openAIWSAcquireCleanupInterval) so Acquire must still evict it
+	// immediately and dial a fresh connection instead of reusing it.
+	oldConn.createdAtNano.Store(time.Now().Add(-(openAIWSConnMaxAge + time.Second)).UnixNano())
+	ap := pool.getOrCreateAccountPool(account.ID)
+	ap.mu.Lock()
+	ap.lastCleanupAt = time.Now()
+	ap.mu.Unlock()
+
+	lease2, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+		Account:         account,
+		WSURL:           "wss://example.com/v1/responses",
+		PreferredConnID: oldID,
+	})
+	require.NoError(t, err)
+	defer lease2.Release()
+
+	require.NotEqual(t, oldID, lease2.ConnID(), "expired idle conn must not be reused")
+	require.True(t, oldConn.isClosed(), "expired idle conn must be closed after eviction")
+	require.Equal(t, 2, dialer.DialCount())
+}
+
+func TestOpenAIWSConnPool_ReleaseRetiresExpiredUnpinnedConnAndWakesWaiter(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+
+	pool := newOpenAIWSConnPool(cfg)
+	dialer := &openAIWSCountingDialer{}
+	pool.setClientDialerForTest(dialer)
+	account := &Account{ID: 93, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	lease1, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+		Account: account,
+		WSURL:   "wss://example.com/v1/responses",
+	})
+	require.NoError(t, err)
+	oldConn := lease1.conn
+	oldID := lease1.ConnID()
+
+	// Connection crosses max age while leased; another caller waits at capacity.
+	oldConn.createdAtNano.Store(time.Now().Add(-(openAIWSConnMaxAge + time.Minute)).UnixNano())
+
+	type acquireResult struct {
+		lease *openAIWSConnLease
+		err   error
+	}
+	waiterCh := make(chan acquireResult, 1)
+	go func() {
+		l, e := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+			Account: account,
+			WSURL:   "wss://example.com/v1/responses",
+		})
+		waiterCh <- acquireResult{lease: l, err: e}
+	}()
+
+	require.Eventually(t, func() bool {
+		return oldConn.waiters.Load() > 0
+	}, 2*time.Second, 10*time.Millisecond)
+
+	lease1.Release()
+
+	select {
+	case res := <-waiterCh:
+		require.NoError(t, res.err)
+		require.NotNil(t, res.lease)
+		defer res.lease.Release()
+		require.NotEqual(t, oldID, res.lease.ConnID(), "waiter must dial a fresh conn instead of inheriting expired conn")
+		require.True(t, oldConn.isClosed())
+		require.Equal(t, 2, dialer.DialCount())
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for acquire after retiring expired conn on release")
+	}
+}
+
+func TestOpenAIWSConnPool_PinnedExpiredConnPreservedForStrictReuseOnly(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 2
+	cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 2
+
+	pool := newOpenAIWSConnPool(cfg)
+	dialer := &openAIWSCountingDialer{}
+	pool.setClientDialerForTest(dialer)
+	account := &Account{ID: 94, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+	lease1, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+		Account: account,
+		WSURL:   "wss://example.com/v1/responses",
+	})
+	require.NoError(t, err)
+	pinnedConn := lease1.conn
+	pinnedID := lease1.ConnID()
+	require.True(t, pool.PinConn(account.ID, pinnedID))
+	pinnedConn.createdAtNano.Store(time.Now().Add(-(openAIWSConnMaxAge + time.Minute)).UnixNano())
+
+	// Release must keep pinned connection alive for its owning continuation.
+	lease1.Release()
+	require.False(t, pinnedConn.isClosed())
+
+	// Non-strict acquire must not steal the expired pinned connection.
+	otherLease, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+		Account: account,
+		WSURL:   "wss://example.com/v1/responses",
+	})
+	require.NoError(t, err)
+	require.NotEqual(t, pinnedID, otherLease.ConnID())
+	otherLease.Release()
+
+	// Strict ForcePreferredConn acquire still reuses the pinned connection.
+	strictLease, err := pool.Acquire(context.Background(), openAIWSAcquireRequest{
+		Account:            account,
+		WSURL:              "wss://example.com/v1/responses",
+		PreferredConnID:    pinnedID,
+		ForcePreferredConn: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, pinnedID, strictLease.ConnID())
+
+	// Once unpinned, Release proactively retires the expired connection.
+	pool.UnpinConn(account.ID, pinnedID)
+	strictLease.Release()
+	require.True(t, pinnedConn.isClosed())
+}

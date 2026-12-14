@@ -19,7 +19,11 @@ import (
 )
 
 const (
-	openAIWSConnMaxAge          = 60 * time.Minute
+	// OpenAI enforces a hard 60-minute lifetime on Responses WebSocket
+	// connections (websocket_connection_limit_reached). Retire pooled
+	// connections proactively at 50 minutes so in-flight turns have a
+	// 10-minute safety buffer to complete cleanly.
+	openAIWSConnMaxAge          = 50 * time.Minute
 	openAIWSConnHealthCheckIdle = 90 * time.Second
 	// 仅对没有常驻读循环的连接实现生效：这类连接空闲时无人应答上游 ping，须在
 	// 上游保活窗口到期前回收。coder/websocket 连接由池常驻读循环应答 ping，不受此阈值约束。
@@ -277,6 +281,9 @@ func (l *openAIWSConnLease) Release() {
 		return
 	}
 	if !l.released.CompareAndSwap(false, true) {
+		return
+	}
+	if l.pool != nil && l.pool.retireExpiredConnOnRelease(l.accountID, l.conn) {
 		return
 	}
 	l.conn.release()
@@ -1174,6 +1181,8 @@ retryAcquire:
 	if ap.lastCleanupAt.IsZero() || now.Sub(ap.lastCleanupAt) >= openAIWSAcquireCleanupInterval {
 		evicted = p.cleanupAccountLocked(ap, now, effectiveMaxConns)
 		ap.lastCleanupAt = now
+	} else {
+		p.evictExpiredIdleConnsLocked(ap, now, &evicted)
 	}
 	pickStartedAt := time.Now()
 	allowReuse := !req.ForceNewConn
@@ -1281,7 +1290,7 @@ retryAcquire:
 		}
 
 		if preferredConnID != "" {
-			if conn, ok := ap.conns[preferredConnID]; ok && conn.matchesHandshakeCompatibility(compatibility) && conn.tryAcquire() {
+			if conn, ok := ap.conns[preferredConnID]; ok && !p.isConnExpired(conn, now) && conn.matchesHandshakeCompatibility(compatibility) && conn.tryAcquire() {
 				connPick := time.Since(pickStartedAt)
 				p.recordConnPickDuration(connPick)
 				ap.mu.Unlock()
@@ -1309,8 +1318,8 @@ retryAcquire:
 		// A routing hint is advisory at WebSocket dial time. Prefer a pooled
 		// connection whose handshake used the same hint, but do not make that
 		// preference a continuation compatibility requirement.
-		best := p.pickLeastBusyConnWithRoutingAffinityLocked(ap, compatibility, routingAffinity)
-		if best != nil && best.tryAcquire() {
+		best := p.pickLeastBusyConnWithRoutingAffinityLocked(ap, compatibility, routingAffinity, now)
+		if best != nil && !p.isConnExpired(best, now) && best.tryAcquire() {
 			connPick := time.Since(pickStartedAt)
 			p.recordConnPickDuration(connPick)
 			ap.mu.Unlock()
@@ -1335,7 +1344,7 @@ retryAcquire:
 		}
 		if routingAffinity == "" || len(ap.conns)+ap.creating >= effectiveMaxConns {
 			for _, conn := range ap.conns {
-				if conn == nil || conn == best || !conn.matchesHandshakeCompatibility(compatibility) {
+				if conn == nil || conn == best || p.isConnExpired(conn, now) || !conn.matchesHandshakeCompatibility(compatibility) {
 					continue
 				}
 				if conn.tryAcquire() {
@@ -1365,7 +1374,7 @@ retryAcquire:
 	}
 
 	if !req.ForceNewConn && len(ap.conns)+ap.creating >= effectiveMaxConns {
-		affine := p.pickLeastBusyConnWithRoutingAffinityLocked(ap, compatibility, routingAffinity)
+		affine := p.pickLeastBusyConnWithRoutingAffinityLocked(ap, compatibility, routingAffinity, now)
 		if idle := p.pickOldestIdleConnWithoutHandshakeCompatibilityLocked(ap, compatibility); idle != nil {
 			delete(ap.conns, idle.id)
 			evicted = append(evicted, idle)
@@ -1692,7 +1701,7 @@ func (p *openAIWSConnPool) cleanupAccountLocked(ap *openAIWSAccountPool, now tim
 			p.metrics.scaleDownTotal.Add(1)
 			continue
 		}
-		if maxAge > 0 && !conn.isLeased() && conn.age(now) > maxAge {
+		if maxAge > 0 && !conn.isLeased() && conn.waiters.Load() == 0 && conn.age(now) >= maxAge {
 			delete(ap.conns, id)
 			if len(ap.pinnedConns) > 0 {
 				delete(ap.pinnedConns, id)
@@ -1788,6 +1797,7 @@ func (p *openAIWSConnPool) pickLeastBusyConnWithRoutingAffinityLocked(
 	ap *openAIWSAccountPool,
 	compatibility openAIWSHandshakeCompatibilityKey,
 	routingAffinity string,
+	now time.Time,
 ) *openAIWSConn {
 	if ap == nil || len(ap.conns) == 0 {
 		return nil
@@ -1797,6 +1807,7 @@ func (p *openAIWSConnPool) pickLeastBusyConnWithRoutingAffinityLocked(
 	var bestLastUsed time.Time
 	for _, conn := range ap.conns {
 		if conn == nil ||
+			p.isConnExpired(conn, now) ||
 			!conn.matchesHandshakeCompatibility(compatibility) ||
 			!conn.matchesRoutingAffinity(routingAffinity) {
 			continue
@@ -2282,6 +2293,73 @@ func (p *openAIWSConnPool) maxIdlePerAccount() int {
 
 func (p *openAIWSConnPool) maxConnAge() time.Duration {
 	return openAIWSConnMaxAge
+}
+
+func (p *openAIWSConnPool) isConnExpired(conn *openAIWSConn, now time.Time) bool {
+	if p == nil || conn == nil {
+		return false
+	}
+	maxAge := p.maxConnAge()
+	return maxAge > 0 && conn.age(now) >= maxAge
+}
+
+func (p *openAIWSConnPool) isLeaseExpired(lease *openAIWSConnLease, now time.Time) bool {
+	if p == nil || lease == nil {
+		return false
+	}
+	return p.isConnExpired(lease.conn, now)
+}
+
+func (p *openAIWSConnPool) evictExpiredIdleConnsLocked(ap *openAIWSAccountPool, now time.Time, evicted *[]*openAIWSConn) {
+	if p == nil || ap == nil || len(ap.conns) == 0 {
+		return
+	}
+	maxAge := p.maxConnAge()
+	if maxAge <= 0 {
+		return
+	}
+	removed := false
+	for id, conn := range ap.conns {
+		if conn == nil || conn.isLeased() || conn.waiters.Load() > 0 || p.isConnPinnedLocked(ap, id) {
+			continue
+		}
+		if conn.age(now) >= maxAge {
+			delete(ap.conns, id)
+			if len(ap.pinnedConns) > 0 {
+				delete(ap.pinnedConns, id)
+			}
+			*evicted = append(*evicted, conn)
+			removed = true
+		}
+	}
+	if removed {
+		ap.signalChangedLocked()
+	}
+}
+
+func (p *openAIWSConnPool) retireExpiredConnOnRelease(accountID int64, conn *openAIWSConn) bool {
+	if p == nil || accountID <= 0 || conn == nil || !p.isConnExpired(conn, time.Now()) {
+		return false
+	}
+	ap, ok := p.getAccountPool(accountID)
+	if !ok || ap == nil {
+		return false
+	}
+	retired := false
+	ap.mu.Lock()
+	if existing, exists := ap.conns[conn.id]; exists && existing == conn && !p.isConnPinnedLocked(ap, conn.id) {
+		delete(ap.conns, conn.id)
+		if len(ap.pinnedConns) > 0 {
+			delete(ap.pinnedConns, conn.id)
+		}
+		ap.signalChangedLocked()
+		retired = true
+	}
+	ap.mu.Unlock()
+	if retired {
+		conn.close()
+	}
+	return retired
 }
 
 func (p *openAIWSConnPool) queueLimitPerConn() int {

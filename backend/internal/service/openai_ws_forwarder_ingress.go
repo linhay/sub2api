@@ -1901,6 +1901,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		forcePreferredConn := isStrictAffinityTurn(currentPayload)
+		if sessionLease != nil && !forcePreferredConn && pool.isLeaseExpired(sessionLease, time.Now()) {
+			logOpenAIWSModeInfo(
+				"ingress_ws_conn_age_rotate account_id=%d turn=%d conn_id=%s conn_age_ms=%d",
+				account.ID,
+				turn,
+				truncateOpenAIWSLogValue(sessionConnID, openAIWSIDValueMaxLen),
+				sessionLease.conn.age(time.Now()).Milliseconds(),
+			)
+			resetSessionLease(true)
+		}
 		if sessionLease == nil {
 			acquiredLease, acquireErr := acquireTurnLease(turn, preferredConnID, forcePreferredConn, turnRetry > 0)
 			if acquireErr != nil {
