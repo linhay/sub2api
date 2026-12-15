@@ -26,7 +26,7 @@ func TestUsageUnrestrictedIncludesWeeklyWindowStart(t *testing.T) {
 	})
 
 	handler := &GatewayHandler{}
-	handler.usageUnrestricted(
+	resp := handler.usageUnrestricted(
 		c,
 		context.Background(),
 		&service.APIKey{Group: &service.Group{
@@ -34,11 +34,9 @@ func TestUsageUnrestrictedIncludesWeeklyWindowStart(t *testing.T) {
 			SubscriptionType: service.SubscriptionTypeSubscription,
 		}},
 		middleware.AuthSubject{},
-		nil,
-		nil,
-		nil,
 	)
 
+	c.JSON(http.StatusOK, resp)
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var response struct {
 		Subscription struct {
