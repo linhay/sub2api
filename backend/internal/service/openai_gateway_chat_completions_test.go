@@ -1964,3 +1964,65 @@ func TestFallbackUnsupportedEffort(t *testing.T) {
 	require.Equal(t, "max", gjson.GetBytes(out, "input.0.reasoning.effort").String())
 	require.Equal(t, "medium", gjson.GetBytes(out, "input.1.reasoning.effort").String())
 }
+
+func TestDisabledThinkingUsesMappedTarget(t *testing.T) {
+	const requested = "gpt-6.1-sol"
+	for _, tc := range []struct {
+		target         string
+		levels         []string
+		explicit, want string
+	}{
+		{"gpt-6.2-sol", nil, "", "low"},
+		{"gpt-6.2-sol", nil, "none", "low"},
+		{"gpt-6.2-sol", nil, "high", "high"},
+		{"gpt-6.2-sol", []string{"high", "medium"}, "", "medium"},
+		{"gpt-6.1-terra", nil, "", "none"},
+		{"custom", []string{"high", "medium"}, "", "medium"},
+		{"optional", []string{"medium", "none"}, "", "none"},
+	} {
+		for _, raw := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/levels=%v/explicit=%s/raw=%t", tc.target, tc.levels, tc.explicit, raw), func(t *testing.T) {
+				account := rawGPT56ResponsesAPIKeyAccount(requested, tc.target)
+				path := "reasoning.effort"
+				if raw {
+					path = "reasoning_effort"
+					account.Extra[openai_compat.ExtraKeyResponsesMode] = string(openai_compat.ResponsesSupportModeForceChatCompletions)
+				} else if tc.target == "gpt-6.2-sol" {
+					account = rawGPT56ResponsesOAuthAccount(requested, tc.target)
+				}
+				account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+					tc.target: {ID: tc.target, SupportedReasoningLevels: tc.levels},
+				}})
+				capture := &httpUpstreamRecorder{err: errors.New("capture outbound")}
+				svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: capture}
+				body := []byte(fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"disabled"}}`, requested))
+				if tc.explicit != "" {
+					body = []byte(fmt.Sprintf(`%s,"reasoning_effort":%q}`, body[:len(body)-1], tc.explicit))
+				}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+				SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+				_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+				require.NotNil(t, capture.lastReq, "%v", err)
+				require.Equal(t, tc.target, gjson.GetBytes(capture.lastBody, "model").String())
+				require.Equal(t, tc.want, gjson.GetBytes(capture.lastBody, path).String())
+				require.False(t, gjson.GetBytes(capture.lastBody, "thinking").Exists())
+			})
+		}
+	}
+}
+
+func TestDisabledThinkingResponsesAndWSUseTarget(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.1-terra","input":"hi","thinking":{"type":"disabled"}}`)
+	account := rawGPT56ResponsesOAuthAccount("gpt-6.1-terra", "gpt-6.2-sol")
+	normalized, err := normalizeMappedResponsesRequest(account, body, "gpt-6.2-sol")
+	require.NoError(t, err)
+	require.JSONEq(t, `{"model":"gpt-6.1-terra","input":"hi","reasoning":{"effort":"low"}}`, string(normalized))
+	frame, err := normalizeWSReasoningAfterMapping(account, body, "gpt-6.2-sol", nil)
+	require.NoError(t, err)
+	require.Equal(t, normalized, frame)
+	unchanged, changed, err := fallbackUnsupportedEffort(&Account{Platform: PlatformAnthropic}, body, "gpt-6.2-sol")
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, body, unchanged)
+}

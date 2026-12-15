@@ -748,7 +748,20 @@ func enforceOpenAIGPT63PersistentCeilingFromContext(ctx context.Context, account
 
 // ApplyOpenAIReasoningEffortPolicy is retained for OpenAI forwarding callers.
 func ApplyOpenAIReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
-	return ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	// A disabled flag is an explicit none for mapping/deny rules. Capability
+	// fallback stays in the forwarder, after the final model is known.
+	if len(mappings) == 0 {
+		return ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	}
+	normalized, translated, err := normalizeOpenAIDisabledThinking(body)
+	if err != nil {
+		return body, false, err
+	}
+	updated, changed, err := ApplyReasoningEffortPolicy(normalized, maxEffort, mappings, overLimit)
+	if err != nil {
+		return body, false, err
+	}
+	return updated, translated || changed, nil
 }
 
 // isGPT63PersistentEffort reports Codex CLI's wire value ("disabled") for

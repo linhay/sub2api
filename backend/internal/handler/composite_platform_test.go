@@ -305,3 +305,23 @@ func TestClientRequestedModelUsesCompositePublicModel(t *testing.T) {
 	require.Equal(t, "public-alias", fields.ChannelMappedModel)
 	require.Equal(t, "public-alias\u2192gpt-5", fields.ModelMappingChain)
 }
+
+func TestDisabledThinkingOpenAIGroupPolicy(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	body := []byte(`{"messages":[],"thinking":{"type":"disabled"}}`)
+	key := &service.APIKey{Group: &service.Group{Platform: service.PlatformOpenAI, ReasoningEffortMappings: []service.ReasoningEffortMapping{{From: "none", To: "deny"}}}}
+	_, _, err := applyOpenAIReasoningEffortPolicyForRequest(c, key, body)
+	require.True(t, service.IsReasoningEffortPolicyDenied(err))
+	key.Group.ReasoningEffortMappings[0].To = "high"
+	key.Group.MaxReasoningEffort = "medium"
+	out, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, key, body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.JSONEq(t, `{"messages":[],"reasoning_effort":"medium"}`, string(out))
+	key.Group.Platform = service.PlatformAnthropic
+	out, changed, err = applyOpenAIReasoningEffortPolicyForRequest(c, key, body)
+	require.NoError(t, err)
+	require.False(t, changed)
+	require.Equal(t, body, out)
+}

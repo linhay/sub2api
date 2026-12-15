@@ -202,6 +202,9 @@ func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.
 	if !ok {
 		return body, false, nil
 	}
+	if effectiveAPIKeyPlatform(c, apiKey) == service.PlatformAnthropic {
+		return service.ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	}
 	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
 }
 
@@ -215,6 +218,9 @@ func applyOpenAIReasoningEffortPolicyForRequestWithFields(
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {
 		return body, false, nil
+	}
+	if effectiveAPIKeyPlatform(c, apiKey) == service.PlatformAnthropic {
+		return service.ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
 	}
 	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
 }
@@ -320,6 +326,7 @@ func applyCompositePoolReasoningEffortPolicyForSelectedAccount(c *gin.Context, a
 	maxEffort, mappings := apiKey.Group.MaxReasoningEffort, apiKey.Group.ReasoningEffortMappings
 	if account.Platform == service.PlatformAnthropic {
 		maxEffort, mappings = anthropicCompatibleReasoningEffortPolicy(maxEffort, mappings)
+		return service.ApplyReasoningEffortPolicy(body, maxEffort, mappings, apiKey.Group.MaxReasoningEffortOverLimit)
 	}
 	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, apiKey.Group.MaxReasoningEffortOverLimit)
 }

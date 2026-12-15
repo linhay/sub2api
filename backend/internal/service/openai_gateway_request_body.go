@@ -1862,14 +1862,46 @@ func mappedReasoningLevels(account *Account, model string) []string {
 	return nil
 }
 
+// normalizeOpenAIDisabledThinking translates the compatibility flag into the
+// native effort field. Only the routed model can decide whether none is valid.
+func normalizeOpenAIDisabledThinking(body []byte) ([]byte, bool, error) {
+	if !bytes.Contains(body, []byte("thinking")) && !JSONMayEscapePlainASCII(body) {
+		return body, false, nil
+	}
+	if gjson.GetBytes(body, "thinking.type").String() != "disabled" {
+		return body, false, nil
+	}
+	path := "reasoning.effort"
+	if gjson.GetBytes(body, "messages").IsArray() {
+		path = "reasoning_effort"
+	}
+	effort := strings.TrimSpace(gjson.GetBytes(body, path).String())
+	if effort == "" {
+		effort = firstNonEmpty(explicitRequestedReasoningEffortFromBody(body), "none")
+	}
+	updated, err := sjson.SetBytes(body, path, effort)
+	if err != nil {
+		return body, false, err
+	}
+	updated, err = sjson.DeleteBytes(updated, "thinking")
+	if err != nil {
+		return body, false, err
+	}
+	return updated, true, nil
+}
+
 // Resolve capabilities after routing and group policy. Catalog order is not a rank.
 func fallbackUnsupportedEffort(account *Account, body []byte, model string) ([]byte, bool, error) {
 	if account != nil && !account.IsOpenAI() {
 		return body, false, nil
 	}
+	normalized, translated, err := normalizeOpenAIDisabledThinking(body)
+	if err != nil {
+		return body, false, err
+	}
 	var levels []string
 	loaded := false
-	return rewriteReasoningEfforts(body, model, true, func(original string) (string, bool, error) {
+	updated, changed, err := rewriteReasoningEfforts(normalized, model, true, func(original string) (string, bool, error) {
 		if isGPT63PersistentEffort(model, original) {
 			return original, false, nil
 		}
@@ -1895,6 +1927,10 @@ func fallbackUnsupportedEffort(account *Account, body []byte, model string) ([]b
 		}
 		return "low", true, nil
 	})
+	if err != nil {
+		return body, false, err
+	}
+	return updated, translated || changed, nil
 }
 
 func normalizeMappedResponsesRequest(account *Account, body []byte, model string) ([]byte, error) {
