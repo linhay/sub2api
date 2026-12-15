@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	coderws "github.com/coder/websocket"
@@ -72,6 +73,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	firstClientMessage []byte,
 	hooks *OpenAIWSIngressHooks,
 ) (returnErr error) {
+	downstreamStart := time.Now()
 	if s == nil {
 		return errors.New("service is nil")
 	}
@@ -1127,6 +1129,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	var rejectedFieldRetryState *openAIResponsesRejectedFieldRetryState
+	var lifecycle wsLifecycle
+	var reportedSkip bool
 	sendAndRelay := func(turn int, lease *openAIWSConnLease, payload []byte, payloadBytes int, originalModel string, imageBillingModel string, imageSizeTier string, imageInputSize string, requestedReasoningEffort *string, allowPrevResponseRecovery bool) (*OpenAIForwardResult, error) {
 		responseModelObserver := &upstreamResponseModelObserver{}
 		if lease == nil {
@@ -1198,6 +1202,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		for {
 			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
 			if readErr != nil {
+				if code := coderws.CloseStatus(readErr); code > 0 {
+					now := time.Now()
+					logger.FromContext(ctx).Info("openai.ws.upstream_close", lifecycle.fields(account.ID, now, lease.conn.age(now), int(code))...)
+				}
 				lease.MarkBroken()
 				return nil, wrapOpenAIWSIngressTurnError(
 					"read_upstream",
@@ -1225,6 +1233,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				parseOpenAIWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
 			}
 			if eventType == "error" || eventType == "response.failed" {
+				now := time.Now()
+				lifecycle.observeLimit(ctx, account.ID, now, lease.conn.age(now), upstreamMessage)
 				markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
 			}
 			terminateOnRelayedError := false
@@ -1905,7 +1915,24 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		forcePreferredConn := isStrictAffinityTurn(currentPayload)
-		if sessionLease != nil && !forcePreferredConn && pool.isLeaseExpired(sessionLease, time.Now()) {
+		decisionTime := time.Now()
+		lifecycle = wsLifecycle{mode: ingressMode, started: downstreamStart, turn: turn, strict: forcePreferredConn, result: "not_due"}
+		lifecycle.due = sessionLease != nil && pool.isLeaseExpired(sessionLease, decisionTime)
+		var previousAge time.Duration
+		if lifecycle.due {
+			previousAge = sessionLease.conn.age(decisionTime)
+			if forcePreferredConn {
+				lifecycle.result = "skipped"
+				if !reportedSkip {
+					logger.FromContext(ctx).Info("openai.ws.rotation", lifecycle.fields(account.ID, decisionTime, previousAge, 0)...)
+					reportedSkip = true
+				}
+			}
+		}
+		if !lifecycle.due || !forcePreferredConn {
+			reportedSkip = false
+		}
+		if lifecycle.due && !forcePreferredConn {
 			logOpenAIWSModeInfo(
 				"ingress_ws_conn_age_rotate account_id=%d turn=%d conn_id=%s conn_age_ms=%d",
 				account.ID,
@@ -1917,6 +1944,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		if sessionLease == nil {
 			acquiredLease, acquireErr := acquireTurnLease(turn, preferredConnID, forcePreferredConn, turnRetry > 0)
+			if lifecycle.due {
+				lifecycle.result = "rotated"
+				if acquireErr != nil {
+					lifecycle.result = "acquire_failed"
+				}
+				logger.FromContext(ctx).Info("openai.ws.rotation", lifecycle.fields(account.ID, decisionTime, previousAge, 0)...)
+			}
 			if acquireErr != nil {
 				return fmt.Errorf("acquire upstream websocket: %w", acquireErr)
 			}
@@ -2085,8 +2119,12 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			currentPreviousResponseID != "" &&
 			currentTurnReplayInputComplete &&
 			!hasCurrentOrReplayFunctionCallOutput(currentPayload)
+		if lifecycle.result == "skipped" && !forcePreferredConn {
+			lifecycle.result = "replaced"
+		}
 		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize, currentRequestedReasoningEffort, allowPrevResponseRecovery)
 		if relayErr != nil {
+
 			lastTurnClean = false
 			if isOpenAIWSSessionPreempted(ctx) {
 				sessionLease.MarkBroken()
