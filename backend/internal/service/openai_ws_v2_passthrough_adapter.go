@@ -686,6 +686,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	hooks *OpenAIWSIngressHooks,
 	wsDecision OpenAIWSProtocolDecision,
 ) error {
+	downstreamStart := time.Now()
 	// The same request context survives scheduler failover attempts. Clear any
 	// reverse mapping installed by the prior account before processing frames.
 	setCodexToolNameReverse(c, nil)
@@ -934,6 +935,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}
+	connectedAt := time.Now()
 	defer func() {
 		_ = upstreamConn.Close()
 	}()
@@ -1310,6 +1312,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			},
 			BeforeRelayCancel: func(exit openaiwsv2.RelayExit) {
+				if code := coderws.CloseStatus(exit.Err); exit.Stage == "read_upstream" && code > 0 {
+					now := time.Now()
+					lifecycle := wsLifecycle{mode: OpenAIWSIngressModePassthrough, started: downstreamStart, turn: int(completedTurns.Load()), result: "not_pooled"}
+					logger.FromContext(ctx).Info("openai.ws.upstream_close", lifecycle.fields(account.ID, now, now.Sub(connectedAt), int(code))...)
+				}
 				if context.Cause(ctx) != nil {
 					return
 				}
@@ -1331,6 +1338,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
+				}
+				if eventType == "error" || eventType == "response.failed" {
+					now := time.Now()
+					lifecycle := wsLifecycle{mode: OpenAIWSIngressModePassthrough, started: downstreamStart, turn: int(completedTurns.Load()) + 1, result: "not_pooled"}
+					lifecycle.observeLimit(ctx, account.ID, now, now.Sub(connectedAt), payload)
 				}
 				if (eventType == "error" || eventType == "response.failed") && markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
 					return nil
