@@ -46,7 +46,7 @@ func TestForwardGrokChatViaResponsesDropsRedundantViewImage(t *testing.T) {
 
 func TestForwardGrokRawChatDropsRedundantViewImage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	body := grokChatInlineImageRequest()
+	body := bytes.Replace(grokChatInlineImageRequest(), []byte(`"model":`), []byte(`"reasoning_effort":"none","model":`), 1)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
@@ -68,6 +68,7 @@ func TestForwardGrokRawChatDropsRedundantViewImage(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, "https://grok.example.test/v1/chat/completions", upstream.lastReq.URL.String())
+	require.Equal(t, "low", gjson.GetBytes(upstream.lastBody, "reasoning_effort").String())
 	require.Equal(t, "image_url", gjson.GetBytes(upstream.lastBody, "messages.0.content.1.type").String())
 	assertGrokUpstreamKeepsOtherToolAndDropsViewImage(t, upstream.lastBody, "tools.#(function.name==\"%s\")")
 }

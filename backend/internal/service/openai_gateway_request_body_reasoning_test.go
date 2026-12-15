@@ -288,10 +288,11 @@ func TestFilterOpenAIResponsesNoneReasoningEffortForAccount(t *testing.T) {
 			wantReasoning: false,
 		},
 		{
-			name:          "third-party platform keeps other reasoning members",
+			name:          "Grok defers none to target normalization",
 			account:       &Account{Platform: PlatformGrok, Type: AccountTypeAPIKey},
 			body:          `{"reasoning":{"effort":" none ","summary":"auto"}}`,
 			wantSummary:   true,
+			wantNested:    true,
 			wantReasoning: true,
 		},
 		{

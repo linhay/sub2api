@@ -729,7 +729,20 @@ func normalizeGrokChatReasoningEffort(body []byte, upstreamModel string) ([]byte
 func normalizeGrokReasoningEffortValue(raw, model string) (string, bool) {
 	value := strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(raw)))
 	switch value {
-	case "none", "low", "medium", "high":
+	case "none":
+		// Messages may translate disabled thinking to none. Resolve against
+		// the same target catalog advertised to clients, without GPT validation.
+		if !grokSupportsReasoningEffort(model) {
+			return "", false
+		}
+		levels := configuredCodexGrokReasoningLevels(model)
+		supported := make([]string, 0, len(levels))
+		for _, level := range levels {
+			supported = append(supported, level.Effort)
+		}
+		effort := weakestSupportedEffort(supported, nil)
+		return effort, effort != ""
+	case "low", "medium", "high":
 		return value, true
 	case "minimal":
 		return "low", true

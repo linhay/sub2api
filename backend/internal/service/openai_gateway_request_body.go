@@ -72,6 +72,11 @@ func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account) bool {
 	if account == nil {
 		return false
 	}
+	// Keep intent through both HTTP and WS input filtering until the Grok
+	// forwarder resolves the final model and its supported levels.
+	if account.Platform == PlatformGrok {
+		return true
+	}
 	if account.IsOpenAIPassthroughEnabled() {
 		return true
 	}
@@ -1891,6 +1896,15 @@ func normalizeOpenAIDisabledThinking(body []byte) ([]byte, bool, error) {
 }
 
 // Resolve capabilities after routing and group policy. Catalog order is not a rank.
+func weakestSupportedEffort(levels []string, allowed func(string) bool) string {
+	for _, level := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"} {
+		if slices.Contains(levels, level) && (allowed == nil || allowed(level)) {
+			return level
+		}
+	}
+	return ""
+}
+
 func fallbackUnsupportedEffort(account *Account, body []byte, model string) ([]byte, bool, error) {
 	if account != nil && !account.IsOpenAI() {
 		return body, false, nil
@@ -1917,10 +1931,8 @@ func fallbackUnsupportedEffort(account *Account, body []byte, model string) ([]b
 			openai.ValidateGPT61ReasoningEffort(model, requested) == nil {
 			return original, false, nil
 		}
-		for _, level := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"} {
-			if slices.Contains(levels, level) && openai.ValidateGPT61ReasoningEffort(model, level) == nil {
-				return level, true, nil
-			}
+		if level := weakestSupportedEffort(levels, func(level string) bool { return openai.ValidateGPT61ReasoningEffort(model, level) == nil }); level != "" {
+			return level, true, nil
 		}
 		if openai.ValidateGPT61ReasoningEffort(model, "minimal") != nil && openai.ValidateGPT61ReasoningEffort(model, "none") == nil {
 			return "none", true, nil
