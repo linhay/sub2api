@@ -149,6 +149,7 @@ func ClearOpsUpstreamEndpoint(c *gin.Context) {
 		return
 	}
 	c.Set(OpsUpstreamEndpointKey, "")
+	setOpsUpstreamUserAgent(c, 0, "")
 }
 
 // SetOpsUpstreamRequestTarget snapshots the actual outbound request target and
@@ -255,13 +256,14 @@ type OpsStreamError struct {
 	// Turn identifies a WebSocket turn. HTTP/SSE requests leave it at zero.
 	Turn int
 	// SkipMonitoring snapshots the rule decision for this visible failure.
-	SkipMonitoring  bool
-	AccountID       int64
-	UpstreamModel   string
-	UpstreamStatus  int
-	UpstreamMessage string
-	UpstreamDetail  string
-	UpstreamErrors  []*OpsUpstreamErrorEvent
+	SkipMonitoring    bool
+	AccountID         int64
+	UpstreamModel     string
+	UpstreamUserAgent string
+	UpstreamStatus    int
+	UpstreamMessage   string
+	UpstreamDetail    string
+	UpstreamErrors    []*OpsUpstreamErrorEvent
 	// RequestScoped 表示该带内失败是请求级结果（如上游内容策略截停），与本请求此前的
 	// 上游尝试无关：分类不受上游错误上下文影响、不快照也不落库上游归因、不继承透传规则的
 	// skip_monitoring，按业务限制计，落库状态取 IntendedStatus 以便进入错误列表。
@@ -278,6 +280,7 @@ func BeginOpsStreamTurn(c *gin.Context, turn int) {
 		return
 	}
 	c.Set(OpsStreamTurnKey, turn)
+	setOpsUpstreamUserAgent(c, 0, "")
 	// Rule and attempt state is turn-scoped on a long-lived WS connection.
 	c.Set(OpsSkipPassthroughKey, false)
 	c.Set(OpsUpstreamErrorsKey, []*OpsUpstreamErrorEvent{})
@@ -372,6 +375,7 @@ func snapshotOpsStreamErrorContext(c *gin.Context, streamErr *OpsStreamError) {
 	if streamErr.RequestScoped {
 		return
 	}
+	streamErr.UpstreamUserAgent = opsAttemptUserAgent(c, streamErr.AccountID)
 	if value, ok := c.Get(OpsUpstreamStatusCodeKey); ok {
 		switch status := value.(type) {
 		case int:
@@ -502,6 +506,7 @@ type OpsUpstreamErrorEvent struct {
 	// Outcome
 	UpstreamStatusCode int    `json:"upstream_status_code,omitempty"`
 	UpstreamRequestID  string `json:"upstream_request_id,omitempty"`
+	UpstreamUserAgent  string `json:"upstream_user_agent,omitempty"`
 
 	// UpstreamURL is the actual upstream URL that was called (host + path, query/fragment stripped).
 	// Helps debug 404/routing errors by showing which endpoint was targeted.
@@ -555,6 +560,10 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	ev.UpstreamResponseBody = strings.TrimSpace(ev.UpstreamResponseBody)
 	ev.Kind = strings.TrimSpace(ev.Kind)
 	ev.Stage = strings.TrimSpace(ev.Stage)
+	if ev.UpstreamUserAgent == "" && ev.Stage != string(GatewayFailureStageAccountAuth) {
+		ev.UpstreamUserAgent = opsAttemptUserAgent(c, ev.AccountID)
+	}
+	ev.UpstreamUserAgent = normalizeOpsUpstreamUserAgent(ev.UpstreamUserAgent)
 	ev.Scope = strings.TrimSpace(ev.Scope)
 	ev.Reason = strings.TrimSpace(ev.Reason)
 	ev.UpstreamURL = strings.TrimSpace(ev.UpstreamURL)

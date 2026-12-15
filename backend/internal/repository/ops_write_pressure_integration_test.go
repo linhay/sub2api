@@ -28,13 +28,17 @@ func TestOpsRepositoryBatchInsertErrorLogs(t *testing.T) {
 			CreatedAt:    now,
 		},
 		{
-			RequestID:    "batch-ops-2",
-			ErrorPhase:   "internal",
-			ErrorType:    "api_error",
-			Severity:     "error",
-			StatusCode:   500,
-			ErrorMessage: "internal error",
-			CreatedAt:    now.Add(time.Millisecond),
+			RequestID:         "batch-ops-2",
+			UserAgent:         "legacy",
+			ClientUserAgent:   "client",
+			GatewayUserAgent:  "gateway",
+			UpstreamUserAgent: "upstream",
+			ErrorPhase:        "internal",
+			ErrorType:         "api_error",
+			Severity:          "error",
+			StatusCode:        500,
+			ErrorMessage:      "internal error",
+			CreatedAt:         now.Add(time.Millisecond),
 		},
 	})
 	require.NoError(t, err)
@@ -43,6 +47,18 @@ func TestOpsRepositoryBatchInsertErrorLogs(t *testing.T) {
 	var count int
 	require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM ops_error_logs WHERE request_id IN ('batch-ops-1', 'batch-ops-2')").Scan(&count))
 	require.Equal(t, 2, count)
+
+	list, err := repo.ListErrorLogs(ctx, &service.OpsErrorLogFilter{RequestID: "batch-ops-2", View: "all"})
+	require.NoError(t, err)
+	require.Len(t, list.Errors, 1)
+	detail, err := repo.GetErrorLogByID(ctx, list.Errors[0].ID)
+	require.NoError(t, err)
+	for _, row := range []*service.OpsErrorLog{list.Errors[0], &detail.OpsErrorLog} {
+		require.Equal(t, "legacy", row.UserAgent)
+		require.Equal(t, "client", row.ClientUserAgent)
+		require.Equal(t, "gateway", row.GatewayUserAgent)
+		require.Equal(t, "upstream", row.UpstreamUserAgent)
+	}
 }
 
 func TestEnqueueSchedulerOutbox_DeduplicatesIdempotentEvents(t *testing.T) {

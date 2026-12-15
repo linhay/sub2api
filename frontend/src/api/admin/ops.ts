@@ -25,6 +25,8 @@ export type OpsUpstreamErrorEvent = {
   detail?: string
   /** 本次尝试实际发给上游的身份上报请求头（请求头覆写变量生成），键为小写头名 */
   reported_headers?: Record<string, string>
+  /** UA observed when this retry reached the upstream layer */
+  upstream_user_agent?: string | null
 }
 
 export interface OpsDashboardOverview {
@@ -946,7 +948,13 @@ export interface OpsErrorLog {
   requested_model?: string
   upstream_model?: string
   request_type?: number | null
+  /** UA received by Sub2API, retained for historical records */
   user_agent?: string
+  client_user_agent?: string | null
+  /** UA after Gateway forwarding/rewrite */
+  gateway_user_agent?: string | null
+  /** UA observed on the outbound upstream request */
+  upstream_user_agent?: string | null
 
 }
 

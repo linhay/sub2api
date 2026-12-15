@@ -888,6 +888,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	var upstreamConn openAIWSClientConn
 	statusCode := 0
 	var handshakeHeaders http.Header
+	var handshakeUserAgent string
 	for {
 		headers, err = s.refreshOpenAIAgentIdentityHeaders(ctx, account, headers)
 		if err != nil {
@@ -897,7 +898,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		// Passthrough does not dial through the connection pool, so the pool hook
 		// never sees this handshake. Apply the same account-scoped jar here.
 		dialHeaders := applyChatGPTCloudflareRequestCookies(s.chatGPTCookieRegistry(), account.ID, proxyURL, wsURL, headers)
+		dialCtx, written := traceOpsUserAgent(dialCtx)
 		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, dialHeaders, proxyURL)
+		handshakeUserAgent = opsWSHandshakeUserAgent(written, dialHeaders, upstreamConn, statusCode)
+		setOpsUpstreamUserAgent(c, account.ID, handshakeUserAgent)
 		storeChatGPTCloudflareResponseCookies(s.chatGPTCookieRegistry(), account.ID, proxyURL, wsURL, handshakeHeaders)
 		cancelDial()
 		if err == nil {
@@ -1091,6 +1095,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						return payload, nil, err
 					}
 				}
+				setOpsUpstreamUserAgent(c, account.ID, handshakeUserAgent)
 				if hooks != nil && hooks.MapRequestModel != nil {
 					upstreamModel, err := hooks.MapRequestModel(turnNo, requestModelForThisFrame)
 					if err != nil {

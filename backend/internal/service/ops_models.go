@@ -64,12 +64,15 @@ type OpsErrorLog struct {
 	RequestPath string  `json:"request_path"`
 	Stream      bool    `json:"stream"`
 
-	InboundEndpoint  string `json:"inbound_endpoint"`
-	UpstreamEndpoint string `json:"upstream_endpoint"`
-	RequestedModel   string `json:"requested_model"`
-	UpstreamModel    string `json:"upstream_model"`
-	RequestType      *int16 `json:"request_type"`
-	UserAgent        string `json:"user_agent"`
+	InboundEndpoint   string `json:"inbound_endpoint"`
+	UpstreamEndpoint  string `json:"upstream_endpoint"`
+	RequestedModel    string `json:"requested_model"`
+	UpstreamModel     string `json:"upstream_model"`
+	RequestType       *int16 `json:"request_type"`
+	UserAgent         string `json:"user_agent"`
+	ClientUserAgent   string `json:"client_user_agent"`
+	GatewayUserAgent  string `json:"gateway_user_agent"`
+	UpstreamUserAgent string `json:"upstream_user_agent"`
 
 	// 关联 api_key 名称（LEFT JOIN api_keys 取得；软删只覆盖 key 列，name 保留，故已删 key 仍有原名）。
 	APIKeyName    string `json:"api_key_name,omitempty"`

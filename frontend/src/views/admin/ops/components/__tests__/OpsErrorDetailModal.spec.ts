@@ -5,13 +5,14 @@ import OpsErrorDetailModal from '../OpsErrorDetailModal.vue'
 const mocks = vi.hoisted(() => ({
   copyToClipboard: vi.fn(),
   getRequestErrorDetail: vi.fn(),
+  getUpstreamErrorDetail: vi.fn(),
   listRequestErrorUpstreamErrors: vi.fn()
 }))
 
 vi.mock('@/api/admin/ops', () => ({
   opsAPI: {
     getRequestErrorDetail: mocks.getRequestErrorDetail,
-    getUpstreamErrorDetail: vi.fn(),
+    getUpstreamErrorDetail: mocks.getUpstreamErrorDetail,
     listRequestErrorUpstreamErrors: mocks.listRequestErrorUpstreamErrors
   }
 }))
@@ -37,6 +38,24 @@ describe('OpsErrorDetailModal', () => {
     mocks.getRequestErrorDetail.mockReset()
     mocks.listRequestErrorUpstreamErrors.mockReset()
     mocks.listRequestErrorUpstreamErrors.mockResolvedValue({ items: [] })
+  })
+
+  it('shows each outbound UA for recovered upstream errors without inferring missing attempts', async () => {
+    mocks.getUpstreamErrorDetail.mockResolvedValue({
+      id: 3, phase: 'upstream', status_code: 503, created_at: '2026-12-14T00:00:00Z',
+      message: 'Recovered upstream error 503', user_agent: 'received-UA',
+      upstream_errors: JSON.stringify([{ upstream_user_agent: 'retry-UA' }, {}, { upstream_user_agent: 'retry-UA' }])
+    })
+    const wrapper = shallowMount(OpsErrorDetailModal, {
+      props: { show: true, errorId: 3, errorType: 'upstream' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    await flushPromises()
+    const section = wrapper.get('[data-testid="error-detail-user-agent-stages"]')
+    expect(section.text()).toContain('admin.ops.errorDetail.userAgent.sub2api')
+    expect(section.text()).toContain('received-UA')
+    expect(section.findAll('li').map(row => row.text())).toEqual(['#1 retry-UA', '#2 admin.ops.errorDetail.userAgent.missing', '#3 retry-UA'])
+    expect(mocks.listRequestErrorUpstreamErrors).not.toHaveBeenCalled()
   })
 
   it('prioritizes upstream root cause and deduplicates diagnostic payloads', async () => {

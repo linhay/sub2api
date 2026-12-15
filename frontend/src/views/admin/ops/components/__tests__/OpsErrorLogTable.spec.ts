@@ -45,6 +45,20 @@ function mountTable(row: Partial<OpsErrorLog>) {
 }
 
 describe('OpsErrorLogTable user/api-key/account columns', () => {
+  it('preserves equal values at different stages without adding the legacy field twice', () => {
+    const wrapper = mountTable({ client_user_agent: 'same-UA', gateway_user_agent: 'same-UA', user_agent: 'same-UA', upstream_user_agent: 'sent-UA' })
+    expect(wrapper.findAll('[title="same-UA"]')).toHaveLength(2)
+    expect(wrapper.text()).toContain('sent-UA')
+    expect(wrapper.text()).not.toContain('admin.ops.errorDetail.userAgent.sub2api')
+  })
+
+  it('labels historical UA as received by Sub2API', () => {
+    const text = mountTable({ user_agent: 'older-UA' }).text()
+    expect(text).toContain('admin.ops.errorDetail.userAgent.sub2api')
+    expect(text.match(/older-UA/g)).toHaveLength(1)
+    expect(text.match(/admin.ops.errorDetail.userAgent.missing/g)).toHaveLength(2)
+  })
+
   // 回归:上游错误行(phase=upstream, owner=provider)以前在单一「用户」列里只显示账号、
   // 丢失用户;现在用户/API Key/账号各占独立列,三者同时可见。
   it('renders user, api key and account in separate columns for an upstream row', () => {

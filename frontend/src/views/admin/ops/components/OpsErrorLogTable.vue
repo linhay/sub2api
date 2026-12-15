@@ -132,12 +132,12 @@
         </template>
 
         <template #cell-user_agent="{ row }">
-          <span
-            v-if="row.user_agent"
-            class="block max-w-[320px] truncate text-sm text-gray-600 dark:text-gray-400"
-            :title="row.user_agent"
-          >{{ row.user_agent }}</span>
-          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
+          <div class="max-w-[360px] space-y-1 text-xs">
+            <div v-for="stage in userAgentStages(row)" :key="stage.key" class="flex gap-1">
+              <span class="flex-shrink-0 font-medium text-gray-500 dark:text-gray-400">{{ t(`admin.ops.errorDetail.userAgent.${stage.key}`) }}</span>
+              <span class="min-w-0 truncate text-gray-700 dark:text-gray-300" :title="stage.value">{{ stage.value || t('admin.ops.errorDetail.userAgent.missing') }}</span>
+            </div>
+          </div>
         </template>
 
         <template #cell-client_ip="{ row }">
@@ -187,6 +187,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
 import type { OpsErrorLog } from '@/api/admin/ops'
+import { userAgentStages } from '../utils/errorDetailResponse'
 import type { Column } from '@/components/common/types'
 import { getSeverityClass, formatDateTime } from '../utils/opsFormatters'
 import { mapErrorCategory } from '@/utils/errorCategory'
@@ -209,7 +210,7 @@ const allColumns = computed<Column[]>(() => [
   { key: 'status', label: t('admin.ops.errorLog.status'), sortable: true },
   { key: 'message', label: t('admin.ops.errorLog.message') },
   { key: 'created_at', label: t('admin.ops.errorLog.time'), sortable: true },
-  { key: 'user_agent', label: t('usage.userAgent') },
+  { key: 'user_agent', label: t('admin.ops.errorLog.userAgentStages') },
   { key: 'client_ip', label: t('admin.ops.errorLog.ip') },
   { key: 'actions', label: t('admin.ops.errorLog.action') },
 ])

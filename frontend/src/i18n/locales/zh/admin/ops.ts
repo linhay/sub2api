@@ -270,6 +270,7 @@ export default {
         ip: 'IP',
         latency: '请求时长',
         action: '操作',
+        userAgentStages: 'User-Agent',
         noErrors: '该窗口内暂无错误。',
         grp: 'GRP：',
         acc: 'ACC：',
@@ -367,6 +368,16 @@ export default {
           hint: '本次请求转发时实际发给上游的身份请求头（由账号「请求头覆写」中的变量生成），可拿去与上游逐层对账。覆写值里混有固定文本时，固定文本以 … 代替、变量以「名称=值」显示，避免密钥进入日志。',
           copy: '复制',
           copied: '已复制'
+        },
+        userAgent: {
+          title: '按转发阶段展示 User-Agent',
+          hint: '历史字段 user_agent 表示 Sub2API 收到的值。缺失表示该阶段未采集。',
+          client: '入站',
+          gateway: 'Gateway 转发后',
+          upstream: '出站',
+          attempts: '每次尝试的出站 User-Agent',
+          sub2api: 'Sub2API 收到',
+          missing: '未采集'
         },
         basicInfo: '基本信息',
         platform: '平台',

@@ -49,10 +49,11 @@ var (
 )
 
 type openAIWSDialError struct {
-	StatusCode      int
-	ResponseHeaders http.Header
-	ResponseBody    []byte
-	Err             error
+	handshakeUserAgent string
+	StatusCode         int
+	ResponseHeaders    http.Header
+	ResponseBody       []byte
+	Err                error
 }
 
 func (e *openAIWSDialError) Error() string {
@@ -297,6 +298,7 @@ type openAIWSConn struct {
 	ws openAIWSClientConn
 
 	handshakeHeaders       http.Header
+	handshakeUserAgent     string
 	handshakeCompatibility openAIWSHandshakeCompatibilityKey
 	routingAffinity        string
 
@@ -2157,7 +2159,9 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 		accountID = req.Account.ID
 	}
 	headers = applyChatGPTCloudflareRequestCookies(p.chatgptCookies, accountID, req.ProxyURL, req.WSURL, headers)
-	conn, status, handshakeHeaders, err := p.clientDialer.Dial(ctx, req.WSURL, headers, req.ProxyURL)
+	dialCtx, written := traceOpsUserAgent(ctx)
+	conn, status, handshakeHeaders, err := p.clientDialer.Dial(dialCtx, req.WSURL, headers, req.ProxyURL)
+	ua := opsWSHandshakeUserAgent(written, headers, conn, status)
 	storeChatGPTCloudflareResponseCookies(p.chatgptCookies, accountID, req.ProxyURL, req.WSURL, handshakeHeaders)
 	if err != nil {
 		var handshakeErr *openAIWSHandshakeError
@@ -2166,22 +2170,25 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 			responseBody = append([]byte(nil), handshakeErr.Body...)
 		}
 		return nil, &openAIWSDialError{
-			StatusCode:      status,
-			ResponseHeaders: cloneHeader(handshakeHeaders),
-			ResponseBody:    responseBody,
-			Err:             err,
+			handshakeUserAgent: ua,
+			StatusCode:         status,
+			ResponseHeaders:    cloneHeader(handshakeHeaders),
+			ResponseBody:       responseBody,
+			Err:                err,
 		}
 	}
 	if conn == nil {
 		return nil, &openAIWSDialError{
-			StatusCode:      status,
-			ResponseHeaders: cloneHeader(handshakeHeaders),
-			Err:             errors.New("openai ws dialer returned nil connection"),
+			handshakeUserAgent: ua,
+			StatusCode:         status,
+			ResponseHeaders:    cloneHeader(handshakeHeaders),
+			Err:                errors.New("openai ws dialer returned nil connection"),
 		}
 	}
 	recordOpenAIWSUpstreamMessageLimit(req.Account.ID, handshakeHeaders)
 	id := p.nextConnID(req.Account.ID)
 	pooledConn := newOpenAIWSConn(id, req.Account.ID, conn, handshakeHeaders)
+	pooledConn.handshakeUserAgent = ua
 	evict := func() { p.evictConn(accountID, id) }
 	pooledConn.onPeerClosed.Store(&evict)
 	pooledConn.handshakeCompatibility = normalizeOpenAIWSHandshakeCompatibility(req.Account, req.Headers)

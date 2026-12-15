@@ -1,0 +1,47 @@
+package handler
+
+import (
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+func TestOpsGatewayUA(t *testing.T) {
+	const trace = "v1.1800000000.ZGVlcHNlZWstaGFybmVzcw.UyMHxo8Vgkz_grf5vUvOu67m6_tzhPDE9YITrkfgHMs"
+	t.Setenv("TOD_UA_TRACE_SECRET", strings.Repeat("x", 32))
+	for _, tc := range []struct {
+		ua, token string
+		now       int64
+		valid     bool
+	}{
+		{"Codex Desktop", trace, 1800000000, true},
+		{"Codex Desktop", trace, 1800000301, false},
+		{"different", trace, 1800000000, false},
+		{"Codex Desktop", trace + "x", 1800000000, false},
+		{"Codex Desktop", "", 1800000000, false},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+		c.Request.Header.Set("User-Agent", tc.ua)
+		c.Request.Header.Set(opsUAHeader, tc.token)
+		consumeGatewayUA(c, tc.now)
+		if len(c.Request.Header.Values(opsUAHeader)) > 0 {
+			t.Fatal("trace header leaked")
+		}
+		entry := &service.OpsInsertErrorLogInput{UpstreamErrors: []*service.OpsUpstreamErrorEvent{{UpstreamUserAgent: "first"}, {UpstreamUserAgent: "failed-503"}}}
+		applyOpsUAs(c, entry, false)
+		if entry.UpstreamUserAgent != "failed-503" {
+			t.Fatal(entry.UpstreamUserAgent)
+		}
+		if tc.valid {
+			if entry.ClientUserAgent != "deepseek-harness" || entry.GatewayUserAgent != "Codex Desktop" {
+				t.Fatal("missing trace")
+			}
+		} else if entry.ClientUserAgent != "" || entry.GatewayUserAgent != "" {
+			t.Fatal("untrusted trace accepted")
+		}
+	}
+}

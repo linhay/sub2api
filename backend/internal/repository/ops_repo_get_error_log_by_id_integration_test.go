@@ -19,9 +19,9 @@ func TestGetErrorLogByID_APIKeyPrefixAndUpstreamStatus(t *testing.T) {
 	var plainID int64
 	err := integrationDB.QueryRowContext(ctx, `
 		INSERT INTO ops_error_logs (
-			error_phase, error_type, severity, status_code, created_at
+			error_phase, error_type, severity, status_code, created_at, user_agent
 		) VALUES (
-			'upstream', 'upstream_error', 'error', 500, NOW()
+			'upstream', 'upstream_error', 'error', 500, NOW(), 'legacy'
 		) RETURNING id`,
 	).Scan(&plainID)
 	require.NoError(t, err)
@@ -29,6 +29,10 @@ func TestGetErrorLogByID_APIKeyPrefixAndUpstreamStatus(t *testing.T) {
 	plain, err := repo.GetErrorLogByID(ctx, plainID)
 	require.NoError(t, err)
 	require.Empty(t, plain.APIKeyPrefix)
+	require.Equal(t, "legacy", plain.UserAgent)
+	require.Empty(t, plain.ClientUserAgent)
+	require.Empty(t, plain.GatewayUserAgent)
+	require.Empty(t, plain.UpstreamUserAgent)
 
 	validID, err := repo.InsertErrorLog(ctx, &service.OpsInsertErrorLogInput{
 		ErrorPhase:   "request",

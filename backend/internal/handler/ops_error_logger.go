@@ -213,6 +213,9 @@ func enqueueOpsErrorLog(ops *service.OpsService, entry *service.OpsInsertErrorLo
 		return
 	}
 	entry.UserAgent = normalizeOpsPersistentUserAgent(entry.UserAgent)
+	entry.ClientUserAgent = normalizeOpsPersistentUserAgent(entry.ClientUserAgent)
+	entry.GatewayUserAgent = normalizeOpsPersistentUserAgent(entry.GatewayUserAgent)
+	entry.UpstreamUserAgent = normalizeOpsPersistentUserAgent(entry.UpstreamUserAgent)
 	if entry.ErrorBody != "" {
 		originalBody := entry.ErrorBody
 		body, truncated := service.SanitizeOpsErrorBodyForQueue(originalBody)
@@ -404,6 +407,7 @@ func estimateOpsErrorLogJobBytes(entry *service.OpsInsertErrorLogInput) int64 {
 		len(entry.Platform) + len(entry.Model) + len(entry.RequestPath) +
 		len(entry.InboundEndpoint) + len(entry.UpstreamEndpoint) +
 		len(entry.RequestedModel) + len(entry.UpstreamModel) + len(entry.UserAgent) +
+		len(entry.ClientUserAgent) + len(entry.GatewayUserAgent) + len(entry.UpstreamUserAgent) +
 		len(entry.ErrorPhase) + len(entry.ErrorType) + len(entry.Severity) +
 		len(entry.ErrorMessage) + len(entry.ErrorBody) + len(entry.ErrorSource) +
 		len(entry.ErrorOwner) + len(entry.APIKeyPrefix)
@@ -1080,6 +1084,7 @@ func (state *opsCaptureWriterState) shouldCapture() bool {
 // - Streaming errors after the response has started (SSE) may still need explicit logging.
 func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		consumeGatewayUA(c, time.Now().Unix())
 		originalWriter := c.Writer
 		w := acquireOpsCaptureWriter(originalWriter)
 		w.setContext(c)
@@ -1288,6 +1293,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 			entry.ClientIP = &clientIP
 		}
 
+		applyOpsUAs(c, entry, true)
 		enqueueOpsErrorLog(ops, entry)
 	}
 }
@@ -1404,6 +1410,7 @@ func logOpsRecoveredUpstream(c *gin.Context, ops *service.OpsService, finalStatu
 		entry.ClientIP = &clientIP
 	}
 	applyOpsLatencyFieldsFromContext(c, entry)
+	applyOpsUAs(c, entry, false)
 	enqueueOpsErrorLog(ops, entry)
 }
 
@@ -1593,6 +1600,10 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.ClientIP = &clientIP
 	}
 
+	applyOpsUAs(c, entry, false)
+	if !streamErr.RequestScoped && streamErr.UpstreamUserAgent != "" {
+		entry.UpstreamUserAgent = streamErr.UpstreamUserAgent
+	}
 	enqueueOpsErrorLog(ops, entry)
 }
 

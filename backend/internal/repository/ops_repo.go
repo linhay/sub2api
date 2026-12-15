@@ -55,9 +55,12 @@ INSERT INTO ops_error_logs (
   response_latency_ms,
   time_to_first_token_ms,
   created_at,
-  api_key_prefix
+  api_key_prefix,
+  client_user_agent,
+  gateway_user_agent,
+  upstream_user_agent
 ) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41
 )`
 
 func NewOpsRepository(db *sql.DB) service.OpsRepository {
@@ -167,6 +170,9 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		opsNullInt64(input.TimeToFirstTokenMs),
 		input.CreatedAt,
 		opsNullString(input.APIKeyPrefix),
+		opsNullString(input.ClientUserAgent),
+		opsNullString(input.GatewayUserAgent),
+		opsNullString(input.UpstreamUserAgent),
 	}
 }
 
@@ -265,6 +271,9 @@ SELECT
   COALESCE(e.requested_model, ''),
   COALESCE(e.upstream_model, ''),
   COALESCE(e.user_agent, ''),
+  COALESCE(e.client_user_agent, ''),
+  COALESCE(e.gateway_user_agent, ''),
+  COALESCE(e.upstream_user_agent, ''),
   e.request_type,
   COALESCE(ak.name, ''),
   ak.deleted_at
@@ -335,6 +344,9 @@ LIMIT $` + itoa(len(args)+1) + ` OFFSET $` + itoa(len(args)+2)
 			&item.RequestedModel,
 			&item.UpstreamModel,
 			&item.UserAgent,
+			&item.ClientUserAgent,
+			&item.GatewayUserAgent,
+			&item.UpstreamUserAgent,
 			&requestType,
 			&apiKeyName,
 			&apiKeyDeletedAt,
@@ -442,6 +454,9 @@ SELECT
   COALESCE(e.upstream_model, ''),
   e.request_type,
   COALESCE(e.user_agent, ''),
+  COALESCE(e.client_user_agent, ''),
+  COALESCE(e.gateway_user_agent, ''),
+  COALESCE(e.upstream_user_agent, ''),
   e.auth_latency_ms,
   e.routing_latency_ms,
   e.upstream_latency_ms,
@@ -516,6 +531,9 @@ LIMIT 1`
 		&out.UpstreamModel,
 		&requestType,
 		&out.UserAgent,
+		&out.ClientUserAgent,
+		&out.GatewayUserAgent,
+		&out.UpstreamUserAgent,
 		&authLatency,
 		&routingLatency,
 		&upstreamLatency,

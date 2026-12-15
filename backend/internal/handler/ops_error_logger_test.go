@@ -2,11 +2,16 @@ package handler
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
@@ -373,6 +378,44 @@ func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailur
 	require.NoError(t, err)
 	require.Len(t, persistedEvents, 1)
 	require.Equal(t, http.StatusTooManyRequests, persistedEvents[0].UpstreamStatusCode)
+}
+
+func TestOpsErrorLoggerMiddleware_Recovered503UA(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	t.Setenv("TOD_UA_TRACE_SECRET", strings.Repeat("x", 32))
+	repo := &ingressRejectOpsRepo{}
+	ops := service.NewOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	router := gin.New()
+	router.Use(OpsErrorLoggerMiddleware(ops))
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		require.Empty(t, c.GetHeader(opsUAHeader))
+		c.Set(service.OpsUpstreamErrorsKey, []*service.OpsUpstreamErrorEvent{
+			{UpstreamStatusCode: 503, Message: "overloaded", UpstreamUserAgent: "attempt-1"},
+			{UpstreamStatusCode: 503, Message: "overloaded", UpstreamUserAgent: "attempt-2"},
+			{UpstreamStatusCode: 502, SkipMonitoring: true, UpstreamUserAgent: "hidden"},
+		})
+		c.Status(http.StatusOK)
+	})
+	r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	r.Header.Set("User-Agent", "Codex Desktop")
+	prefix := fmt.Sprintf("v1.%d.ZGVlcHNlZWstaGFybmVzcw", time.Now().Unix())
+	mac := hmac.New(sha256.New, []byte(strings.Repeat("x", 32)))
+	mac.Write([]byte(prefix + "\nCodex Desktop"))
+	r.Header.Set(opsUAHeader, prefix+"."+base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+	router.ServeHTTP(httptest.NewRecorder(), r)
+	require.Len(t, opsErrorLogQueue, 1)
+	flushOpsErrorLogBatch([]opsErrorLogJob{<-opsErrorLogQueue})
+	require.Len(t, repo.entries, 1)
+	row := repo.entries[0]
+	require.Equal(t, "Recovered upstream error 503: overloaded", row.ErrorMessage)
+	require.Equal(t, "deepseek-harness", row.ClientUserAgent)
+	require.Equal(t, "Codex Desktop", row.GatewayUserAgent)
+	require.Equal(t, "attempt-2", row.UpstreamUserAgent)
+	require.NotNil(t, row.UpstreamErrorsJSON)
+	events, err := service.ParseOpsUpstreamErrors(*row.UpstreamErrorsJSON)
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	require.Equal(t, "attempt-1", events[0].UpstreamUserAgent)
 }
 
 func TestOpsErrorLoggerMiddleware_RecoveredTelemetryFiltersSkipMonitoringAttempts(t *testing.T) {

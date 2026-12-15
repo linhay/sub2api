@@ -1,5 +1,28 @@
 import type { OpsErrorDetail, OpsUpstreamErrorEvent } from '@/api/admin/ops'
 
+export function userAgentStages(log: Pick<OpsErrorDetail, 'client_user_agent' | 'gateway_user_agent' | 'upstream_user_agent' | 'user_agent'>) {
+  const gateway = log.gateway_user_agent?.trim()
+  const received = log.user_agent?.trim()
+  return [
+    { key: 'client', value: log.client_user_agent?.trim() },
+    gateway || !received ? { key: 'gateway', value: gateway } : { key: 'sub2api', value: received },
+    { key: 'upstream', value: log.upstream_user_agent?.trim() }
+  ]
+}
+
+export function upstreamAttemptAgents(raw?: string): string[] {
+  if (!raw) return []
+  try {
+    const events: unknown = JSON.parse(raw)
+    if (!Array.isArray(events)) return []
+    return events.map((event: OpsUpstreamErrorEvent | null) =>
+      typeof event?.upstream_user_agent === 'string' ? event.upstream_user_agent.trim() : ''
+    )
+  } catch {
+    return []
+  }
+}
+
 const GENERIC_UPSTREAM_MESSAGES = new Set([
   'upstream request failed',
   'upstream request failed after retries',
