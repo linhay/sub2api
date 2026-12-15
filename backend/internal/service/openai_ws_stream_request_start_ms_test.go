@@ -113,8 +113,10 @@ func TestStampOpenAIWSStreamRequestStartMsHelpers(t *testing.T) {
 		second := stampOpenAIWSStreamRequestStartMsMap(origPayload, oauthAccount)
 
 		require.Equal(t, "stale-ms", origMeta[openAIWSStreamRequestStartMsMetadataKey], "original client_metadata must not be mutated")
-		firstMeta := first["client_metadata"].(map[string]any)
-		secondMeta := second["client_metadata"].(map[string]any)
+		firstMeta, ok := first["client_metadata"].(map[string]any)
+		require.True(t, ok)
+		secondMeta, ok := second["client_metadata"].(map[string]any)
+		require.True(t, ok)
 		require.Equal(t, "1700000001000", firstMeta[openAIWSStreamRequestStartMsMetadataKey])
 		require.Equal(t, "1700000002500", secondMeta[openAIWSStreamRequestStartMsMetadataKey])
 		require.Equal(t, "sess-1", firstMeta["session_id"])

@@ -30,7 +30,8 @@ func TestOpsUpstreamUAChatResponses(t *testing.T) {
 	require.NotEmpty(t, ua)
 	require.NotEqual(t, c.Request.UserAgent(), ua)
 	require.Equal(t, ua, OpsLastUpstreamUserAgent(c))
-	events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	events, ok := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	require.True(t, ok)
 	require.NotEmpty(t, events)
 	require.Equal(t, ua, events[0].UpstreamUserAgent)
 }
@@ -53,7 +54,7 @@ func TestOpsUpstreamUAHTTPAttempts(t *testing.T) {
 			return server.Client().Do(r)
 		})
 		require.NoError(t, err)
-		resp.Body.Close()
+		require.NoError(t, resp.Body.Close())
 		require.NotEmpty(t, resp.Header.Get("Seen"))
 		require.Equal(t, resp.Header.Get("Seen"), OpsLastUpstreamUserAgent(c))
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: 1})
@@ -64,7 +65,8 @@ func TestOpsUpstreamUAHTTPAttempts(t *testing.T) {
 	require.Error(t, err)
 	require.Empty(t, OpsLastUpstreamUserAgent(c))
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{AccountID: 1})
-	events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	events, ok := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	require.True(t, ok)
 	require.Equal(t, "client-a", events[0].UpstreamUserAgent)
 	require.Equal(t, "client-b", events[1].UpstreamUserAgent)
 	for _, ev := range events[3:] {

@@ -42,7 +42,9 @@ func consumeGatewayUA(c *gin.Context, now int64) {
 	}
 	forwarded := strings.TrimSpace(c.GetHeader("User-Agent"))
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(strings.Join(parts[:3], ".") + "\n" + forwarded))
+	if _, err := mac.Write([]byte(strings.Join(parts[:3], ".") + "\n" + forwarded)); err != nil {
+		return
+	}
 	enc := base64.RawURLEncoding
 	if !hmac.Equal([]byte(enc.EncodeToString(mac.Sum(nil))), []byte(parts[3])) {
 		return
