@@ -111,6 +111,11 @@ func (h *UsageHandler) List(c *gin.Context) {
 
 	model := c.Query("model")
 	requestID := strings.TrimSpace(c.Query("request_id"))
+	sessionID := strings.TrimSpace(c.Query("session_id"))
+	if len(sessionID) > 255 {
+		response.BadRequest(c, "Invalid session_id")
+		return
+	}
 	billingMode := strings.TrimSpace(c.Query("billing_mode"))
 
 	var requestType *int16
@@ -194,6 +199,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		AccountID:             accountID,
 		GroupID:               groupID,
 		RequestID:             requestID,
+		SessionID:             sessionID,
 		Model:                 model,
 		ModelFilterSource:     usagestats.ModelSourceRequested,
 		RequestType:           requestType,
