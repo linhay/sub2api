@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -216,4 +218,31 @@ func TestAdminUsageStatsInvalidStream(t *testing.T) {
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestAdminUsageListSessionID(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		status int
+	}{
+		{strings.Repeat("测", 255), http.StatusOK},
+		{strings.Repeat("测", 256), http.StatusBadRequest},
+		{"session-wecom-example", http.StatusOK},
+		{"bad\x00id", http.StatusBadRequest},
+		{"\xff", http.StatusBadRequest},
+		{"", http.StatusOK},
+	} {
+		repo := &adminUsageRepoCapture{}
+		router := newAdminUsageRequestTypeTestRouter(repo)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/usage?user_id=42&request_id=r1&session_id="+url.QueryEscape(" "+tc.value+" "), nil))
+		require.Equal(t, tc.status, rec.Code)
+		if tc.status == http.StatusOK {
+			require.Equal(t, tc.value, repo.listFilters.SessionID)
+			require.Equal(t, "r1", repo.listFilters.RequestID)
+			require.Equal(t, int64(42), repo.listFilters.UserID)
+		} else {
+			require.Zero(t, repo.listParams.Page)
+		}
+	}
 }

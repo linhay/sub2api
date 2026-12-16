@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -112,7 +113,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 	model := c.Query("model")
 	requestID := strings.TrimSpace(c.Query("request_id"))
 	sessionID := strings.TrimSpace(c.Query("session_id"))
-	if len(sessionID) > 255 {
+	if !utf8.ValidString(sessionID) || utf8.RuneCountInString(sessionID) > 255 || strings.ContainsRune(sessionID, 0) {
 		response.BadRequest(c, "Invalid session_id")
 		return
 	}

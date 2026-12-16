@@ -1232,3 +1232,15 @@ func TestUsageLogRepositoryGetEndpointStatsAccountFilterKeepsActualCost(t *testi
 	require.Equal(t, 0.9, results[0].AccountCost)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestUsageLogRepositoryListWithFiltersSessionAndRequestID(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+	filters := usagestats.UsageLogFilters{UserID: 42, SessionID: " s-%_1 ", RequestID: " req-0123 "}
+	where := " FROM usage_logs WHERE user_id = \\$1 AND session_id = \\$2 AND request_id = \\$3"
+	mock.ExpectQuery("SELECT COUNT\\(\\*\\)"+where).WithArgs(42, "s-%_1", "req-0123").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("SELECT .*"+where+" ORDER BY id DESC LIMIT \\$4 OFFSET \\$5").WithArgs(42, "s-%_1", "req-0123", 20, 0).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	_, _, err := repo.ListWithFilters(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 20}, filters)
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
