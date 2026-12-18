@@ -915,7 +915,7 @@ func TestBuildUpstreamRequestOpenAIPassthrough_OffModeKeepsIsolatedSession(t *te
 	assert.Empty(t, req.Header.Get("session_id"))
 	assert.NotEmpty(t, req.Header.Get("session-id"))
 	assert.NotEqual(t, resolveConvergedSessionID(testCodexFingerprintSeed), req.Header.Get("session-id"), "off 模式不得收敛 session-id")
-	assert.Empty(t, req.Header.Get("x-codex-window-id"))
+	assert.NotEmpty(t, req.Header.Get("x-codex-window-id"))
 }
 
 func TestApplyCodexFingerprintClientMetadataRaw_NonObjectBodyUntouched(t *testing.T) {
