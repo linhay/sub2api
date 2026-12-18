@@ -216,6 +216,9 @@ func ensureCodexOutboundSessionHeaders(headers http.Header, fallbackSessionID st
 	if strings.TrimSpace(headers.Get("x-client-request-id")) == "" && threadID != "" {
 		headers.Set("x-client-request-id", threadID)
 	}
+	if strings.TrimSpace(headers.Get("x-codex-window-id")) == "" && threadID != "" {
+		headers.Set("x-codex-window-id", threadID+":0")
+	}
 }
 
 var codexAccountIdentityFields = []struct {

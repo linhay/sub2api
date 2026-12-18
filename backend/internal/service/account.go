@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/google/uuid"
 )
 
 type Account struct {
@@ -2079,6 +2080,22 @@ func (a *Account) GetOpenAIDeviceID() string {
 		return ""
 	}
 	return strings.TrimSpace(a.GetExtraString("openai_device_id"))
+}
+
+// EnsureOpenAIDeviceID 为 OpenAI OAuth 账号生成并写入稳定的 extra.openai_device_id（幂等）。
+func (a *Account) EnsureOpenAIDeviceID() string {
+	if a == nil || !a.IsOpenAIOAuth() {
+		return ""
+	}
+	if existing := a.GetOpenAIDeviceID(); existing != "" {
+		return existing
+	}
+	id := uuid.NewString()
+	if a.Extra == nil {
+		a.Extra = make(map[string]any)
+	}
+	a.Extra["openai_device_id"] = id
+	return id
 }
 
 func (a *Account) GetOpenAISessionID() string {

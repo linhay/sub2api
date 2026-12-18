@@ -1566,7 +1566,7 @@ func applyCodexClientMetadata(reqBody map[string]any, account *Account) bool {
 	if account == nil {
 		return false
 	}
-	deviceID := strings.TrimSpace(account.GetOpenAIDeviceID())
+	deviceID := codexAccountInstallationID(account)
 	if deviceID == "" {
 		return false
 	}
@@ -1596,6 +1596,28 @@ func applyCodexClientMetadata(reqBody map[string]any, account *Account) bool {
 	default:
 		return false
 	}
+}
+
+func applyCodexClientMetadataRaw(body []byte, account *Account) ([]byte, bool, error) {
+	if account == nil || len(body) == 0 {
+		return body, false, nil
+	}
+	deviceID := codexAccountInstallationID(account)
+	if deviceID == "" {
+		return body, false, nil
+	}
+	const key = "x-codex-installation-id"
+	if existing := gjson.GetBytes(body, "client_metadata."+key); existing.Exists() && strings.TrimSpace(existing.String()) != "" {
+		return body, false, nil
+	}
+	if cm := gjson.GetBytes(body, "client_metadata"); cm.Exists() && !cm.IsObject() {
+		return body, false, nil
+	}
+	updated, err := sjson.SetBytes(body, "client_metadata."+key, deviceID)
+	if err != nil {
+		return body, false, err
+	}
+	return updated, true, nil
 }
 
 // applyInstructions 处理 instructions 字段：仅在 instructions 为空时填充默认值。

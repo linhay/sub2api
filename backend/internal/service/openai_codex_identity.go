@@ -190,12 +190,12 @@ func ensureCodexIdentityHeaders(h http.Header) {
 	if strings.TrimSpace(h.Get("version")) == "" {
 		h.Set("version", identity.version)
 	}
-	h.Set("OpenAI-Beta", "responses=experimental")
 }
 
 const (
-	openAICodexDefaultExcludeHeader = "tools,usage.attribution"
-	openAICodexRetainExcludeHeader  = "tools"
+	openAICodexDefaultExcludeHeader             = "tools,usage.attribution"
+	openAICodexRetainExcludeHeader              = "tools"
+	openAICodexDefaultExcludeStreamFieldsHeader = "delta.sequence_number,reasoning.added.encrypted_content"
 )
 
 func normalizeOpenAICodexExcludeHeader(raw string) string {
@@ -212,13 +212,17 @@ func normalizeOpenAICodexExcludeHeader(raw string) string {
 // API-key or compact requests, whose upstream contracts differ.
 //
 // Official Codex CLI (UsageAttributionPolicy) sends "tools,usage.attribution"
-// by default and "tools" when retaining attribution. Preserve a valid inbound
-// value instead of downgrading newer clients.
+// by default and "tools" when retaining attribution, and sends
+// x-codex-exclude-stream-fields by default on both HTTP and WS Responses.
+// Preserve valid inbound values instead of downgrading newer clients.
 func applyOpenAICodexRequiredHeaders(h http.Header, account *Account, compact bool) {
 	if h == nil || account == nil || !account.UsesOpenAICodexProtocol() || compact {
 		return
 	}
 	h.Set("x-codex-exclude", normalizeOpenAICodexExcludeHeader(h.Get("x-codex-exclude")))
+	if strings.TrimSpace(h.Get("x-codex-exclude-stream-fields")) == "" {
+		h.Set("x-codex-exclude-stream-fields", openAICodexDefaultExcludeStreamFieldsHeader)
+	}
 }
 
 // applyOpenAICodexProbeHeaders 为合成探测请求补齐 Codex 身份和引擎指纹。
@@ -255,7 +259,7 @@ func enforceCodexIdentityHeadersWithUA(h http.Header, overrideUA string) {
 		return
 	}
 	if !codexIdentityEnforcement.Load() {
-		pairCodexIdentityHeaders(h)
+		pairCodexIdentityHeaders(h, overrideUA)
 		return
 	}
 	identity := resolveCodexOutboundIdentity(overrideUA)
@@ -264,18 +268,33 @@ func enforceCodexIdentityHeadersWithUA(h http.Header, overrideUA string) {
 	h.Set("version", identity.version)
 }
 
-// pairCodexIdentityHeaders 是关闭强制统一后的兜底收口：保留客户端真实身份，
-// 仅保证 originator 与最终 User-Agent 首段配套、version 不低于上游门槛（issue #3901）。
-func pairCodexIdentityHeaders(h http.Header) {
-	originator, pairedUA, ok := openai.PairCodexClientIdentity(h.Get("user-agent"))
+// pairCodexIdentityHeaders 是关闭强制统一后的兜底收口：保留客户端真实官方身份
+// （codex_cli_rs / codex_vscode / Codex Desktop 等），同时保证：
+// 1. 历史风险身份 codex-tui 归一为 codex_cli_rs；
+// 2. originator 与最终 User-Agent 首段配套；
+// 3. User-Agent 版本段与独立 version 头均不缺失、不低于上游门槛（0.144.0）且彼此一致。
+func pairCodexIdentityHeaders(h http.Header, overrideUA string) {
+	candidateUA := strings.TrimSpace(h.Get("user-agent"))
+	if candidateUA == "" {
+		candidateUA = strings.TrimSpace(overrideUA)
+	}
+	originator, pairedUA, ok := openai.PairCodexClientIdentity(candidateUA)
 	if !ok {
-		identity := resolveCodexOutboundIdentity("")
-		originator, pairedUA = identity.originator, identity.userAgent
+		identity := resolveCodexOutboundIdentity(overrideUA)
+		h.Set("user-agent", identity.userAgent)
+		h.Set("originator", identity.originator)
 		h.Set("version", identity.version)
+		return
+	}
+	originator, pairedUA, _ = openai.NormalizeCodexClientIdentityToCLI(originator, pairedUA)
+	uaVersion := NormalizeCodexClientVersion(openai.CodexUserAgentVersion(pairedUA))
+	if uaVersion == "" || CompareVersions(uaVersion, codexUpstreamMinVersion) < 0 {
+		uaVersion = resolveCodexOutboundIdentity("").version
+		if rebuilt := openai.SetCodexUserAgentVersion(pairedUA, uaVersion); rebuilt != "" {
+			pairedUA = rebuilt
+		}
 	}
 	h.Set("user-agent", pairedUA)
 	h.Set("originator", originator)
-	if v := strings.TrimSpace(h.Get("version")); v != "" && CompareVersions(v, codexUpstreamMinVersion) < 0 {
-		h.Set("version", resolveCodexOutboundIdentity("").version)
-	}
+	h.Set("version", uaVersion)
 }

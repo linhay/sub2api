@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -108,28 +110,39 @@ func (s *OpenAIOAuthServiceSuite) TestExchangeCode_DefaultRedirectURI() {
 func (s *OpenAIOAuthServiceSuite) TestRefreshToken_FormFields() {
 	errCh := make(chan string, 1)
 	s.setupServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			errCh <- "ParseForm failed"
+		if !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+			errCh <- "Content-Type mismatch: " + r.Header.Get("Content-Type")
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if got := r.PostForm.Get("grant_type"); got != "refresh_token" {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			errCh <- "json decode failed"
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if got := payload["grant_type"]; got != "refresh_token" {
 			errCh <- "grant_type mismatch"
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if got := r.PostForm.Get("refresh_token"); got != "rt" {
+		if got := payload["refresh_token"]; got != "rt" {
 			errCh <- "refresh_token mismatch"
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if got := r.PostForm.Get("client_id"); got != openai.ClientID {
+		if got := payload["client_id"]; got != openai.ClientID {
 			errCh <- "client_id mismatch"
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if got := r.PostForm.Get("scope"); got != openai.RefreshScopes {
-			errCh <- "scope mismatch"
+		if got := payload["refresh_reason"]; got != defaultOpenAIOAuthRefreshReason {
+			errCh <- "refresh_reason mismatch"
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if _, hasScope := payload["scope"]; hasScope {
+			errCh <- "unexpected scope field"
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -165,11 +178,12 @@ func (s *OpenAIOAuthServiceSuite) TestRefreshToken_FormFields() {
 func (s *OpenAIOAuthServiceSuite) TestRefreshToken_DefaultsToOpenAIClientID() {
 	var seenClientIDs []string
 	s.setupServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		clientID := r.PostForm.Get("client_id")
+		clientID := payload["client_id"]
 		seenClientIDs = append(seenClientIDs, clientID)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"access_token":"at","refresh_token":"rt","token_type":"bearer","expires_in":3600}`)
@@ -186,11 +200,12 @@ func (s *OpenAIOAuthServiceSuite) TestRefreshToken_UseProvidedClientID() {
 	const customClientID = "custom-client-id"
 	var seenClientIDs []string
 	s.setupServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
+		var payload map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		clientID := r.PostForm.Get("client_id")
+		clientID := payload["client_id"]
 		seenClientIDs = append(seenClientIDs, clientID)
 		if clientID != customClientID {
 			w.WriteHeader(http.StatusBadRequest)
@@ -354,6 +369,18 @@ func TestNewOpenAIOAuthClient_DefaultTokenURL(t *testing.T) {
 	svc, ok := client.(*openaiOAuthService)
 	require.True(t, ok)
 	require.Equal(t, openai.TokenURL, svc.tokenURL)
+}
+
+func TestBuildOpenAIOAuthRefreshPayload(t *testing.T) {
+	payload := buildOpenAIOAuthRefreshPayload("rt-123", openai.ClientID, "")
+	require.Equal(t, map[string]string{
+		"grant_type":     "refresh_token",
+		"client_id":      openai.ClientID,
+		"refresh_token":  "rt-123",
+		"refresh_reason": defaultOpenAIOAuthRefreshReason,
+	}, payload)
+	_, hasScope := payload["scope"]
+	require.False(t, hasScope)
 }
 
 func TestOpenAIOAuthServiceSuite(t *testing.T) {

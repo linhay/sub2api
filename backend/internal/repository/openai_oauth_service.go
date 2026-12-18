@@ -82,17 +82,28 @@ func (s *openaiOAuthService) RefreshTokenWithClientID(ctx context.Context, refre
 	return s.refreshTokenWithClientID(ctx, refreshToken, proxyURL, clientID)
 }
 
+const defaultOpenAIOAuthRefreshReason = "proactive_expiry"
+
+func buildOpenAIOAuthRefreshPayload(refreshToken, clientID, reason string) map[string]string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = defaultOpenAIOAuthRefreshReason
+	}
+	return map[string]string{
+		"grant_type":     "refresh_token",
+		"client_id":      clientID,
+		"refresh_token":  refreshToken,
+		"refresh_reason": reason,
+	}
+}
+
 func (s *openaiOAuthService) refreshTokenWithClientID(ctx context.Context, refreshToken, proxyURL, clientID string) (*openai.TokenResponse, error) {
 	client, err := createOpenAIReqClient(proxyURL)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_OAUTH_CLIENT_INIT_FAILED", "create HTTP client: %v", err)
 	}
 
-	formData := url.Values{}
-	formData.Set("grant_type", "refresh_token")
-	formData.Set("refresh_token", refreshToken)
-	formData.Set("client_id", clientID)
-	formData.Set("scope", openai.RefreshScopes)
+	payload := buildOpenAIOAuthRefreshPayload(refreshToken, clientID, defaultOpenAIOAuthRefreshReason)
 
 	var tokenResp openai.TokenResponse
 
@@ -101,7 +112,8 @@ func (s *openaiOAuthService) refreshTokenWithClientID(ctx context.Context, refre
 		SetContext(ctx).
 		SetHeader("User-Agent", authUA).
 		SetHeader("originator", authOriginator).
-		SetFormDataFromValues(formData).
+		SetHeader("Content-Type", "application/json").
+		SetBodyJsonMarshal(payload).
 		SetSuccessResult(&tokenResp).
 		Post(s.tokenURL)
 

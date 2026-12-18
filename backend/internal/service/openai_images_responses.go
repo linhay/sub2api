@@ -1892,13 +1892,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	}
 	upstreamReq.Header.Set("Content-Type", "application/json")
 	upstreamReq.Header.Set("Accept", "text/event-stream")
-	if direct {
-		upstreamReq.Header.Del("OpenAI-Beta")
-		if !parsed.Stream {
-			upstreamReq.Header.Set("Accept", "application/json")
-		}
-	} else {
-		upstreamReq.Header.Set("OpenAI-Beta", "responses=experimental")
+	upstreamReq.Header.Del("OpenAI-Beta")
+	if direct && !parsed.Stream {
+		upstreamReq.Header.Set("Accept", "application/json")
 	}
 
 	proxyURL := ""

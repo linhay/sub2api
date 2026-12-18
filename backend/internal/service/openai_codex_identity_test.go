@@ -14,7 +14,7 @@ func requireOpenAICodexProbeHeaders(t *testing.T, h http.Header) {
 	require.Equal(t, codexCLIUserAgent, h.Get("User-Agent"))
 	require.Equal(t, openai.CodexDefaultOriginator, h.Get("Originator"))
 	require.Equal(t, codexCLIVersion, h.Get("Version"))
-	require.Equal(t, "responses=experimental", h.Get("OpenAI-Beta"))
+	require.Empty(t, h.Get("OpenAI-Beta"))
 	require.NotEmpty(t, h.Get("X-Codex-Window-ID"))
 }
 
@@ -31,7 +31,7 @@ func TestEnsureCodexIdentityHeaders(t *testing.T) {
 		require.Equal(t, openai.CodexDefaultOriginator, h.Get("originator"))
 		require.Equal(t, codexCLIUserAgent, h.Get("user-agent"))
 		require.Equal(t, codexCLIVersion, h.Get("version"))
-		require.Equal(t, "responses=experimental", h.Get("OpenAI-Beta"))
+		require.Empty(t, h.Get("OpenAI-Beta"))
 	})
 
 	t.Run("官方非 CLI 客户端身份同样被统一", func(t *testing.T) {
@@ -46,7 +46,7 @@ func TestEnsureCodexIdentityHeaders(t *testing.T) {
 		require.Equal(t, openai.CodexDefaultOriginator, h.Get("originator"))
 		require.Equal(t, codexCLIUserAgent, h.Get("user-agent"))
 		require.Equal(t, codexCLIVersion, h.Get("version"))
-		require.Equal(t, "responses=experimental", h.Get("OpenAI-Beta"))
+		require.Equal(t, "assistants=v2", h.Get("OpenAI-Beta"))
 	})
 }
 
@@ -240,24 +240,61 @@ func TestCodexIdentityEnforcementZeroValueConfigKeepsItEnabled(t *testing.T) {
 	require.Equal(t, codexCLIUserAgent, h.Get("user-agent"))
 }
 
-// 关闭强制统一后退回配对语义：客户端真实身份逐字保留，仅保证 originator 与 UA 首段配套
-// （issue #3901），供上游策略变动时回滚。
+// 关闭强制统一后退回加固配对语义：codex-tui 收敛为 codex_cli_rs、版本下限抬升并同步 version 头，
+// 官方客户端（如 codex_vscode）保留其身份并补齐/对齐 version 头。
 func TestEnforceCodexIdentityHeaders_EnforcementDisabled(t *testing.T) {
-	const tuiUA = "codex-tui/0.145.2 (Mac OS X 14.0; arm64) iTerm (codex-tui; 0.145.2)"
-
 	SetCodexIdentityEnforcementEnabled(false)
 	t.Cleanup(func() { SetCodexIdentityEnforcementEnabled(true) })
 
-	h := make(http.Header)
-	h.Set("originator", "codex-tui")
-	h.Set("user-agent", tuiUA)
-	h.Set("version", "0.145.2")
+	t.Run("codex-tui 收敛为 codex_cli_rs 并同步 version", func(t *testing.T) {
+		h := make(http.Header)
+		h.Set("originator", "codex-tui")
+		h.Set("user-agent", "codex-tui/0.145.2 (Mac OS X 14.0; arm64) iTerm (codex-tui; 0.145.2)")
 
-	enforceCodexIdentityHeaders(h)
+		enforceCodexIdentityHeaders(h)
 
-	require.Equal(t, "codex-tui", h.Get("originator"))
-	require.Equal(t, tuiUA, h.Get("user-agent"))
-	require.Equal(t, "0.145.2", h.Get("version"))
+		require.Equal(t, "codex_cli_rs", h.Get("originator"))
+		require.Equal(t, "codex_cli_rs/0.145.2 (Mac OS X 14.0; arm64) iTerm", h.Get("user-agent"))
+		require.Equal(t, "0.145.2", h.Get("version"))
+	})
+
+	t.Run("官方 codex_vscode 保留身份并补齐缺失 version", func(t *testing.T) {
+		const vscodeUA = "codex_vscode/0.145.2 (Mac OS X 14.0; arm64) vscode (codex_vscode; 0.145.2)"
+		h := make(http.Header)
+		h.Set("originator", "codex_cli_rs")
+		h.Set("user-agent", vscodeUA)
+
+		enforceCodexIdentityHeaders(h)
+
+		require.Equal(t, "codex_vscode", h.Get("originator"))
+		require.Equal(t, vscodeUA, h.Get("user-agent"))
+		require.Equal(t, "0.145.2", h.Get("version"))
+	})
+
+	t.Run("低于最低版本下限的 UA 与 version 抬升至规范版本", func(t *testing.T) {
+		h := make(http.Header)
+		h.Set("originator", "codex_cli_rs")
+		h.Set("user-agent", "codex_cli_rs/0.125.0 (Ubuntu 22.4.0; x86_64) xterm-256color")
+		h.Set("version", "0.125.0")
+
+		enforceCodexIdentityHeaders(h)
+
+		require.Equal(t, "codex_cli_rs", h.Get("originator"))
+		require.Equal(t, "codex_cli_rs/"+codexCLIVersion+" (Ubuntu 22.4.0; x86_64) xterm-256color", h.Get("user-agent"))
+		require.Equal(t, codexCLIVersion, h.Get("version"))
+	})
+
+	t.Run("非官方 UA 在关闭强制统一时使用账号 overrideUA 回退", func(t *testing.T) {
+		h := make(http.Header)
+		h.Set("originator", "opencode")
+		h.Set("user-agent", "luna/1.0.0")
+
+		enforceCodexIdentityHeadersWithUA(h, "codex_vscode/0.145.0 (Mac OS 15.0; arm64) vscode")
+
+		require.Equal(t, "codex_vscode", h.Get("originator"))
+		require.Equal(t, "codex_vscode/"+codexCLIVersion+" (Mac OS 15.0; arm64) vscode", h.Get("user-agent"))
+		require.Equal(t, codexCLIVersion, h.Get("version"))
+	})
 }
 
 // 关闭强制统一后，第三方 UA 仍整体回退为规范身份并对齐 version。

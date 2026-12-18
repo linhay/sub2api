@@ -361,6 +361,35 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if accountScoped {
 			normalized = accountScopedPayload
 		}
+		if account.UsesOpenAICodexProtocol() {
+			metaPayload, metaChanged, metaErr := applyCodexClientMetadataRaw(normalized, account)
+			if metaErr != nil {
+				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket client metadata", metaErr)
+			}
+			if metaChanged {
+				normalized = metaPayload
+			}
+			fbPayload, fbChanged, fbErr := applyCodexFallbackClientMetadataRaw(c, account, normalized, strings.TrimSpace(gjson.GetBytes(normalized, "prompt_cache_key").String()))
+			if fbErr != nil {
+				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fallback metadata", fbErr)
+			}
+			if fbChanged {
+				normalized = fbPayload
+			}
+			var clientHeaders http.Header
+			if c != nil && c.Request != nil {
+				clientHeaders = c.Request.Header
+			}
+			if fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders); fpIDs != nil {
+				fpPayload, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(normalized, fpIDs)
+				if fpErr != nil {
+					return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fingerprint metadata", fpErr)
+				}
+				if fpChanged {
+					normalized = fpPayload
+				}
+			}
+		}
 		if responsesLite {
 			litePayload, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(normalized, account)
 			if liteErr != nil {
@@ -944,6 +973,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	firstRoutingFields := gjson.GetManyBytes(firstPayload.payloadRaw, "model", "service_tier")
+	initialTurnMetadata := strings.TrimSpace(activeTurnMetadata)
+	if initialTurnMetadata == "" {
+		initialTurnMetadata = strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader))
+	}
 	wsHeaders, _, buildHdrErr := s.buildOpenAIWSHeaders(
 		ctx,
 		c,
@@ -952,7 +985,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		wsDecision,
 		isCodexCLI,
 		turnState,
-		strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader)),
+		initialTurnMetadata,
 		firstPayload.promptCacheKey,
 		firstRoutingFields[0].String(),
 		firstRoutingFields[1].String(),
@@ -960,6 +993,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	if buildHdrErr != nil {
 		return fmt.Errorf("build ws headers: %w", buildHdrErr)
 	}
+	lastBuiltTurnMetadata := initialTurnMetadata
 	baseAcquireReq := openAIWSAcquireRequest{
 		Account: account,
 		WSURL:   wsURL,
@@ -2230,9 +2264,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return parseErr
 		}
 		nextRoutingFields := gjson.GetManyBytes(nextPayload.payloadRaw, "model", "service_tier")
-		if nextPayload.promptCacheKey != "" {
+		nextTurnMetadata := strings.TrimSpace(activeTurnMetadata)
+		if nextTurnMetadata == "" {
+			nextTurnMetadata = strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader))
+		}
+		if nextPayload.promptCacheKey != "" || nextTurnMetadata != lastBuiltTurnMetadata {
 			// ingress 会话在整个客户端 WS 生命周期内复用同一上游连接；
-			// prompt_cache_key 对握手头的更新仅在未来需要重新建连时生效。
+			// prompt_cache_key 与 turn metadata 对握手头的更新仅在未来需要重新建连时生效。
 			updatedHeaders, _, updHdrErr := s.buildOpenAIWSHeaders(
 				ctx,
 				c,
@@ -2241,7 +2279,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				wsDecision,
 				isCodexCLI,
 				turnState,
-				strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader)),
+				nextTurnMetadata,
 				nextPayload.promptCacheKey,
 				nextRoutingFields[0].String(),
 				nextRoutingFields[1].String(),
@@ -2250,6 +2288,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				logOpenAIWSModeInfo("ingress_ws_update_headers_failed account_id=%d err=%v", account.ID, updHdrErr)
 			} else {
 				baseAcquireReq.Headers = updatedHeaders
+				lastBuiltTurnMetadata = nextTurnMetadata
 			}
 		}
 		setOpenAICodexRoutingHint(baseAcquireReq.Headers, account, nextRoutingFields[0].String(), nextRoutingFields[1].String())

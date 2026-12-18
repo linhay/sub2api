@@ -189,6 +189,20 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		// 手术，透传热路径禁全量 Unmarshal），出站头改写由请求构造器读取
 		// context 中的同一份 IDs 完成（turn_id 等随机字段两侧必须一致）。
 		if !isOpenAIResponsesCompactPath(c) {
+			metaBody, metaChanged, metaErr := applyCodexClientMetadataRaw(body, account)
+			if metaErr != nil {
+				return nil, metaErr
+			}
+			if metaChanged {
+				body = metaBody
+			}
+			fbBody, fbChanged, fbErr := applyCodexFallbackClientMetadataRaw(c, account, body, strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()))
+			if fbErr != nil {
+				return nil, fbErr
+			}
+			if fbChanged {
+				body = fbBody
+			}
 			var clientHeaders http.Header
 			if c != nil && c.Request != nil {
 				clientHeaders = c.Request.Header
@@ -674,9 +688,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 				req.Header.Set("conversation_id", isolateOpenAIUpstreamSessionID(apiKeyID, codexAccountIdentitySource(c, account), clientConversationID))
 			}
 		} else {
-			if req.Header.Get("accept") == "" {
-				req.Header.Set("accept", "text/event-stream")
-			}
+			req.Header.Set("accept", "text/event-stream")
 			req.Header.Del("session_id")
 			req.Header.Del("conversation_id")
 			fallbackSession := strings.TrimSpace(req.Header.Get("session-id"))
@@ -708,6 +720,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		req.Header.Set("user-agent", CodexCanonicalUserAgent())
 	}
 	applyCodexAccountIdentityHeaders(req.Header, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
+	applyCodexOutboundFallbackHeaders(c, account, req.Header, isOpenAIResponsesCompactPath(c))
 
 	// 指纹收敛：使用 forwardOpenAIPassthrough 中预计算的收敛 ID 改写出站头，
 	// 与请求体 client_metadata 共享同一份 IDs（与非透传路径相同的相对位置：

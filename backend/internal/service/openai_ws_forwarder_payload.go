@@ -114,6 +114,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		}
 		if account != nil && account.UsesOpenAICodexProtocol() {
 			wsHeaderNames = append(wsHeaderNames,
+				"version",
 				"x-codex-exclude",
 				"x-codex-exclude-stream-fields",
 				"x-openai-memgen-request",
@@ -164,6 +165,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		headers.Set(openAIWSTurnMetadataHeader, metadata)
 	}
 	applyCodexAccountIdentityHeaders(headers, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
+	applyCodexOutboundFallbackHeaders(c, account, headers, false)
 	applyStagedCodexFingerprintHeaders(c, account, headers)
 
 	if account != nil && account.UsesOpenAICodexProtocol() {

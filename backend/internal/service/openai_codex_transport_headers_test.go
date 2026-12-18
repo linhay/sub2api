@@ -14,17 +14,20 @@ func TestApplyOpenAICodexRequiredHeaders(t *testing.T) {
 	oauth := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 	apiKey := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 
-	t.Run("OAuth responses defaults to tools and usage.attribution exclusion", func(t *testing.T) {
+	t.Run("OAuth responses defaults to tools and usage.attribution exclusion and stream fields", func(t *testing.T) {
 		h := make(http.Header)
 		applyOpenAICodexRequiredHeaders(h, oauth, false)
 		require.Equal(t, "tools,usage.attribution", h.Get("x-codex-exclude"))
+		require.Equal(t, openAICodexDefaultExcludeStreamFieldsHeader, h.Get("x-codex-exclude-stream-fields"))
 	})
 
-	t.Run("OAuth responses preserves valid retain value tools", func(t *testing.T) {
+	t.Run("OAuth responses preserves valid retain value tools and custom stream exclude", func(t *testing.T) {
 		h := make(http.Header)
 		h.Set("x-codex-exclude", "tools")
+		h.Set("x-codex-exclude-stream-fields", "delta.sequence_number")
 		applyOpenAICodexRequiredHeaders(h, oauth, false)
 		require.Equal(t, "tools", h.Get("x-codex-exclude"))
+		require.Equal(t, "delta.sequence_number", h.Get("x-codex-exclude-stream-fields"))
 	})
 
 	t.Run("OAuth responses normalizes invalid inbound value to default", func(t *testing.T) {
@@ -32,6 +35,7 @@ func TestApplyOpenAICodexRequiredHeaders(t *testing.T) {
 		h.Set("x-codex-exclude", "unexpected-value")
 		applyOpenAICodexRequiredHeaders(h, oauth, false)
 		require.Equal(t, "tools,usage.attribution", h.Get("x-codex-exclude"))
+		require.Equal(t, openAICodexDefaultExcludeStreamFieldsHeader, h.Get("x-codex-exclude-stream-fields"))
 	})
 
 	for _, test := range []struct {
@@ -46,6 +50,7 @@ func TestApplyOpenAICodexRequiredHeaders(t *testing.T) {
 			h := make(http.Header)
 			applyOpenAICodexRequiredHeaders(h, test.account, test.compact)
 			require.Empty(t, h.Get("x-codex-exclude"))
+			require.Empty(t, h.Get("x-codex-exclude-stream-fields"))
 		})
 	}
 }
@@ -111,10 +116,11 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 		)
 		require.NoError(t, err)
 		require.Equal(t, "tools,usage.attribution", req.Header.Get("x-codex-exclude"))
+		require.Equal(t, codexCLIVersion, req.Header.Get("version"))
 		requireHTTPPassthrough(t, req.Header)
 	})
 
-	t.Run("oauth forward responses preserves inbound tools exclude and does not inject stream exclusions when absent", func(t *testing.T) {
+	t.Run("oauth forward responses preserves inbound tools exclude and injects default stream exclusions when absent", func(t *testing.T) {
 		c := newContext("/v1/responses", map[string]string{
 			"x-codex-exclude":               "tools",
 			"x-codex-exclude-stream-fields": "",
@@ -124,7 +130,8 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 		)
 		require.NoError(t, err)
 		require.Equal(t, "tools", req.Header.Get("x-codex-exclude"))
-		require.Empty(t, req.Header.Get("x-codex-exclude-stream-fields"))
+		require.Equal(t, openAICodexDefaultExcludeStreamFieldsHeader, req.Header.Get("x-codex-exclude-stream-fields"))
+		require.Equal(t, codexCLIVersion, req.Header.Get("version"))
 	})
 
 	t.Run("oauth forward compact", func(t *testing.T) {
@@ -135,6 +142,7 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 			c.Request.Context(), c, oauth, body, "token", false, "", true,
 		)
 		require.NoError(t, err)
+		require.Equal(t, codexCLIVersion, req.Header.Get("version"))
 		requireNoTransportHeaders(t, req.Header)
 	})
 
@@ -215,6 +223,7 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 	t.Run("oauth websocket handshake", func(t *testing.T) {
 		headers := buildWS(t, oauth, nil)
 		require.Equal(t, "tools,usage.attribution", headers.Get("x-codex-exclude"))
+		require.Equal(t, codexCLIVersion, headers.Get("version"))
 		for name, value := range httpPassthrough {
 			require.Equal(t, value, headers.Get(name))
 		}
@@ -240,16 +249,16 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 	t.Run("ws pool compatibility separates distinct handshake negotiation headers", func(t *testing.T) {
 		hDefault := buildWS(t, oauth, nil)
 		hRetain := buildWS(t, oauth, map[string]string{"x-codex-exclude": "tools"})
-		hNoStreamExclude := buildWS(t, oauth, map[string]string{"x-codex-exclude-stream-fields": ""})
+		hCustomStreamExclude := buildWS(t, oauth, map[string]string{"x-codex-exclude-stream-fields": "delta.sequence_number"})
 		hNoTiming := buildWS(t, oauth, map[string]string{"x-responsesapi-include-timing-metrics": ""})
 
 		keyDefault := normalizeOpenAIWSHandshakeCompatibility(oauth, hDefault)
 		keyRetain := normalizeOpenAIWSHandshakeCompatibility(oauth, hRetain)
-		keyNoStreamExclude := normalizeOpenAIWSHandshakeCompatibility(oauth, hNoStreamExclude)
+		keyCustomStreamExclude := normalizeOpenAIWSHandshakeCompatibility(oauth, hCustomStreamExclude)
 		keyNoTiming := normalizeOpenAIWSHandshakeCompatibility(oauth, hNoTiming)
 
 		require.NotEqual(t, keyDefault, keyRetain)
-		require.NotEqual(t, keyDefault, keyNoStreamExclude)
+		require.NotEqual(t, keyDefault, keyCustomStreamExclude)
 		require.NotEqual(t, keyDefault, keyNoTiming)
 	})
 }

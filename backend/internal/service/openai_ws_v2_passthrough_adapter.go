@@ -787,6 +787,35 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if accountScoped {
 		firstClientMessage = accountScopedFirst
 	}
+	if account.UsesOpenAICodexProtocol() {
+		metaFirst, metaChanged, metaErr := applyCodexClientMetadataRaw(firstClientMessage, account)
+		if metaErr != nil {
+			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket client metadata", metaErr)
+		}
+		if metaChanged {
+			firstClientMessage = metaFirst
+		}
+		fbFirst, fbChanged, fbErr := applyCodexFallbackClientMetadataRaw(c, account, firstClientMessage, strings.TrimSpace(gjson.GetBytes(firstClientMessage, "prompt_cache_key").String()))
+		if fbErr != nil {
+			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fallback metadata", fbErr)
+		}
+		if fbChanged {
+			firstClientMessage = fbFirst
+		}
+		var clientHeaders http.Header
+		if c != nil && c.Request != nil {
+			clientHeaders = c.Request.Header
+		}
+		if fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders); fpIDs != nil {
+			fpFirst, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(firstClientMessage, fpIDs)
+			if fpErr != nil {
+				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fingerprint metadata", fpErr)
+			}
+			if fpChanged {
+				firstClientMessage = fpFirst
+			}
+		}
+	}
 	usageMeta := newOpenAIWSPassthroughUsageMeta(initialRequestModel, firstClientMessage)
 	updatedFirst, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, capturedSessionModel, firstClientMessage)
 	if policyErr != nil {
@@ -1059,6 +1088,35 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 				if accountScoped {
 					payload = accountScopedPayload
+				}
+				if account.UsesOpenAICodexProtocol() {
+					metaPayload, metaChanged, metaErr := applyCodexClientMetadataRaw(payload, account)
+					if metaErr != nil {
+						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket client metadata", metaErr)
+					}
+					if metaChanged {
+						payload = metaPayload
+					}
+					fbPayload, fbChanged, fbErr := applyCodexFallbackClientMetadataRaw(c, account, payload, strings.TrimSpace(gjson.GetBytes(payload, "prompt_cache_key").String()))
+					if fbErr != nil {
+						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fallback metadata", fbErr)
+					}
+					if fbChanged {
+						payload = fbPayload
+					}
+					var clientHeaders http.Header
+					if c != nil && c.Request != nil {
+						clientHeaders = c.Request.Header
+					}
+					if fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders); fpIDs != nil {
+						fpPayload, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(payload, fpIDs)
+						if fpErr != nil {
+							return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fingerprint metadata", fpErr)
+						}
+						if fpChanged {
+							payload = fpPayload
+						}
+					}
 				}
 			}
 			if isResponseCreate {
