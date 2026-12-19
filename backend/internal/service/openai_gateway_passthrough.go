@@ -175,7 +175,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			reqStream = false
 		}
 
-		accountScopedBody, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(body, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
+		osBucket := s.codexRequestOSBucket(c, account)
+		accountScopedBody, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRawForOS(body, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket)
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
@@ -189,14 +190,14 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		// 手术，透传热路径禁全量 Unmarshal），出站头改写由请求构造器读取
 		// context 中的同一份 IDs 完成（turn_id 等随机字段两侧必须一致）。
 		if !isOpenAIResponsesCompactPath(c) {
-			metaBody, metaChanged, metaErr := applyCodexClientMetadataRaw(body, account)
+			metaBody, metaChanged, metaErr := applyCodexClientMetadataRawForOS(body, account, osBucket)
 			if metaErr != nil {
 				return nil, metaErr
 			}
 			if metaChanged {
 				body = metaBody
 			}
-			fbBody, fbChanged, fbErr := applyCodexFallbackClientMetadataRaw(c, account, body, strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()))
+			fbBody, fbChanged, fbErr := applyCodexFallbackClientMetadataRawForOS(c, account, body, strings.TrimSpace(gjson.GetBytes(body, "prompt_cache_key").String()), osBucket)
 			if fbErr != nil {
 				return nil, fbErr
 			}
@@ -207,7 +208,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			if c != nil && c.Request != nil {
 				clientHeaders = c.Request.Header
 			}
-			fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
+			fpIDs := resolveCodexFingerprintIDsFromRequestForOS(account, clientHeaders, osBucket)
 			if fpIDs != nil {
 				fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(body, fpIDs)
 				if fpErr != nil {
@@ -719,8 +720,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	if s.cfg != nil && s.cfg.Gateway.ForceCodexCLI {
 		req.Header.Set("user-agent", CodexCanonicalUserAgent())
 	}
-	applyCodexAccountIdentityHeaders(req.Header, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
-	applyCodexOutboundFallbackHeaders(c, account, req.Header, isOpenAIResponsesCompactPath(c))
+	osBucket := s.codexRequestOSBucket(c, account)
+	applyCodexAccountIdentityHeadersForOS(req.Header, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), osBucket)
+	applyCodexOutboundFallbackHeadersForOS(c, account, req.Header, isOpenAIResponsesCompactPath(c), osBucket)
 
 	// 指纹收敛：使用 forwardOpenAIPassthrough 中预计算的收敛 ID 改写出站头，
 	// 与请求体 client_metadata 共享同一份 IDs（与非透传路径相同的相对位置：

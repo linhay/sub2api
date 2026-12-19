@@ -165,19 +165,30 @@ func deriveAccountScopedUUIDv7(namespace, seed, raw string) string {
 }
 
 func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw string) string {
+	return scopeCodexAccountIdentityValueForOS(account, apiKeyID, kind, raw, codexAccountPrimaryOSBucket(account))
+}
+
+func scopeCodexAccountIdentityValueForOS(account *Account, apiKeyID int64, kind, raw, osBucket string) string {
 	raw = strings.TrimSpace(raw)
 	namespace := codexAccountIdentityNamespace(account)
 	if raw == "" || namespace == "" {
 		return raw
 	}
+	if kind == "installation" {
+		if installID := codexAccountOSInstallationID(account, osBucket); installID != "" {
+			return installID
+		}
+		bucket := normalizeCodexOSBucket(osBucket)
+		return deriveStableUUIDv4("sub2api:codex-installation-id:" + codexAccountIdentityNamespaceVersion + ":" + namespace + ":os:" + bucket)
+	}
 	if kind == "window" {
 		if len(raw) > 36 {
 			if _, err := uuid.Parse(raw[:36]); err == nil {
-				return scopeCodexAccountIdentityValue(account, apiKeyID, "session", raw[:36]) + raw[36:]
+				return scopeCodexAccountIdentityValueForOS(account, apiKeyID, "session", raw[:36], osBucket) + raw[36:]
 			}
 		}
 		if idx := strings.IndexByte(raw, ':'); idx > 0 {
-			return scopeCodexAccountIdentityValue(account, apiKeyID, "session", raw[:idx]) + raw[idx:]
+			return scopeCodexAccountIdentityValueForOS(account, apiKeyID, "session", raw[:idx], osBucket) + raw[idx:]
 		}
 	}
 	seed := fmt.Sprintf(
@@ -188,9 +199,6 @@ func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw 
 		kind,
 		raw,
 	)
-	if kind == "installation" {
-		return deriveStableUUIDv4(seed)
-	}
 	return deriveAccountScopedUUIDv7(namespace, seed, raw)
 }
 
@@ -243,6 +251,10 @@ var codexAccountIdentityFields = []struct {
 }
 
 func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64) bool {
+	return applyCodexAccountIdentityFieldsForOS(values, account, apiKeyID, codexAccountPrimaryOSBucket(account))
+}
+
+func applyCodexAccountIdentityFieldsForOS(values map[string]any, account *Account, apiKeyID int64, osBucket string) bool {
 	if values == nil || codexAccountIdentityNamespace(account) == "" {
 		return false
 	}
@@ -252,7 +264,7 @@ func applyCodexAccountIdentityFields(values map[string]any, account *Account, ap
 		if !ok || strings.TrimSpace(raw) == "" {
 			continue
 		}
-		next := scopeCodexAccountIdentityValue(account, apiKeyID, field.kind, raw)
+		next := scopeCodexAccountIdentityValueForOS(account, apiKeyID, field.kind, raw, osBucket)
 		if next != raw {
 			values[field.name] = next
 			changed = true
@@ -262,6 +274,10 @@ func applyCodexAccountIdentityFields(values map[string]any, account *Account, ap
 }
 
 func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *Account, apiKeyID int64) bool {
+	return applyCodexAccountIdentityEmbeddedMetadataForOS(values, account, apiKeyID, codexAccountPrimaryOSBucket(account))
+}
+
+func applyCodexAccountIdentityEmbeddedMetadataForOS(values map[string]any, account *Account, apiKeyID int64, osBucket string) bool {
 	raw, ok := values[openAIWSTurnMetadataHeader].(string)
 	if !ok || strings.TrimSpace(raw) == "" {
 		return false
@@ -270,7 +286,7 @@ func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *A
 	if err := json.Unmarshal([]byte(raw), &metadata); err != nil || metadata == nil {
 		return false
 	}
-	if !applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
+	if !applyCodexAccountIdentityFieldsForOS(metadata, account, apiKeyID, osBucket) {
 		return false
 	}
 	rebuilt, err := marshalCodexTurnMetadata(metadata)
@@ -296,6 +312,10 @@ func codexPromptCacheKeyKind(promptCacheKey, bodySessionID, clientSessionID stri
 }
 
 func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, account *Account, apiKeyID int64, clientSessionID string) bool {
+	return applyCodexAccountIdentityClientMetadataMapForOS(requestBody, account, apiKeyID, clientSessionID, codexAccountPrimaryOSBucket(account))
+}
+
+func applyCodexAccountIdentityClientMetadataMapForOS(requestBody map[string]any, account *Account, apiKeyID int64, clientSessionID, osBucket string) bool {
 	if requestBody == nil || codexAccountIdentityNamespace(account) == "" {
 		return false
 	}
@@ -304,16 +324,16 @@ func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, acco
 	originalBodySessionID := ""
 	if clientMetadata != nil {
 		originalBodySessionID, _ = clientMetadata["session_id"].(string)
-		if applyCodexAccountIdentityFields(clientMetadata, account, apiKeyID) {
+		if applyCodexAccountIdentityFieldsForOS(clientMetadata, account, apiKeyID, osBucket) {
 			changed = true
 		}
-		if applyCodexAccountIdentityEmbeddedMetadata(clientMetadata, account, apiKeyID) {
+		if applyCodexAccountIdentityEmbeddedMetadataForOS(clientMetadata, account, apiKeyID, osBucket) {
 			changed = true
 		}
 	}
 	if raw, ok := requestBody["prompt_cache_key"].(string); ok && strings.TrimSpace(raw) != "" {
 		kind := codexPromptCacheKeyKind(raw, originalBodySessionID, clientSessionID)
-		next := scopeCodexAccountIdentityValue(account, apiKeyID, kind, raw)
+		next := scopeCodexAccountIdentityValueForOS(account, apiKeyID, kind, raw, osBucket)
 		if next != raw {
 			requestBody["prompt_cache_key"] = next
 			changed = true
@@ -326,6 +346,10 @@ func applyCodexAccountIdentityClientMetadataMap(requestBody map[string]any, acco
 // subobjects with gjson/sjson. The passthrough hot path never unmarshals the
 // potentially multi-megabyte request body.
 func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, apiKeyID int64, clientSessionID string) ([]byte, bool, error) {
+	return applyCodexAccountIdentityClientMetadataRawForOS(body, account, apiKeyID, clientSessionID, codexAccountPrimaryOSBucket(account))
+}
+
+func applyCodexAccountIdentityClientMetadataRawForOS(body []byte, account *Account, apiKeyID int64, clientSessionID, osBucket string) ([]byte, bool, error) {
 	if len(body) == 0 || codexAccountIdentityNamespace(account) == "" {
 		return body, false, nil
 	}
@@ -343,8 +367,8 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 			return body, false, fmt.Errorf("decode client_metadata for account identity: %w", err)
 		}
 		originalBodySessionID, _ = clientMetadata["session_id"].(string)
-		metadataChanged := applyCodexAccountIdentityFields(clientMetadata, account, apiKeyID)
-		if applyCodexAccountIdentityEmbeddedMetadata(clientMetadata, account, apiKeyID) {
+		metadataChanged := applyCodexAccountIdentityFieldsForOS(clientMetadata, account, apiKeyID, osBucket)
+		if applyCodexAccountIdentityEmbeddedMetadataForOS(clientMetadata, account, apiKeyID, osBucket) {
 			metadataChanged = true
 		}
 		if metadataChanged {
@@ -363,7 +387,7 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 	if promptCacheKey := gjson.GetBytes(body, "prompt_cache_key"); promptCacheKey.Type == gjson.String && strings.TrimSpace(promptCacheKey.String()) != "" {
 		raw := promptCacheKey.String()
 		kind := codexPromptCacheKeyKind(raw, originalBodySessionID, clientSessionID)
-		scoped := scopeCodexAccountIdentityValue(account, apiKeyID, kind, raw)
+		scoped := scopeCodexAccountIdentityValueForOS(account, apiKeyID, kind, raw, osBucket)
 		if scoped != raw {
 			rewritten, err := sjson.SetBytes(next, "prompt_cache_key", scoped)
 			if err != nil {
@@ -377,6 +401,10 @@ func applyCodexAccountIdentityClientMetadataRaw(body []byte, account *Account, a
 }
 
 func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, apiKeyID int64) {
+	applyCodexAccountIdentityHeadersForOS(headers, account, apiKeyID, resolveCodexOSBucket(headers, account, false))
+}
+
+func applyCodexAccountIdentityHeadersForOS(headers http.Header, account *Account, apiKeyID int64, osBucket string) {
 	if headers == nil || codexAccountIdentityNamespace(account) == "" {
 		return
 	}
@@ -388,12 +416,12 @@ func applyCodexAccountIdentityHeaders(headers http.Header, account *Account, api
 		}
 		raw := strings.TrimSpace(headers.Get(field.name))
 		if raw != "" {
-			headers.Set(field.name, scopeCodexAccountIdentityValue(account, apiKeyID, field.kind, raw))
+			headers.Set(field.name, scopeCodexAccountIdentityValueForOS(account, apiKeyID, field.kind, raw, osBucket))
 		}
 	}
 	if raw := strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader)); raw != "" {
 		metadata := map[string]any{}
-		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && applyCodexAccountIdentityFields(metadata, account, apiKeyID) {
+		if err := json.Unmarshal([]byte(raw), &metadata); err == nil && metadata != nil && applyCodexAccountIdentityFieldsForOS(metadata, account, apiKeyID, osBucket) {
 			if rebuilt, err := marshalCodexTurnMetadata(metadata); err == nil {
 				headers.Set(openAIWSTurnMetadataHeader, string(rebuilt))
 			}

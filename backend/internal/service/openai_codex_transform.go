@@ -1563,10 +1563,14 @@ func ensureCodexReasoningInclude(reqBody map[string]any) bool {
 // 加法式、幂等：仅在账号存在 device_id 且该键缺失时注入，绝不覆盖既有 client_metadata
 // （如 turn metadata），也不伪造——无 device_id 时不写入。
 func applyCodexClientMetadata(reqBody map[string]any, account *Account) bool {
+	return applyCodexClientMetadataForOS(reqBody, account, codexAccountPrimaryOSBucket(account))
+}
+
+func applyCodexClientMetadataForOS(reqBody map[string]any, account *Account, osBucket string) bool {
 	if account == nil {
 		return false
 	}
-	deviceID := codexAccountInstallationID(account)
+	deviceID := codexAccountOSInstallationID(account, osBucket)
 	if deviceID == "" {
 		return false
 	}
@@ -1599,10 +1603,14 @@ func applyCodexClientMetadata(reqBody map[string]any, account *Account) bool {
 }
 
 func applyCodexClientMetadataRaw(body []byte, account *Account) ([]byte, bool, error) {
+	return applyCodexClientMetadataRawForOS(body, account, codexAccountPrimaryOSBucket(account))
+}
+
+func applyCodexClientMetadataRawForOS(body []byte, account *Account, osBucket string) ([]byte, bool, error) {
 	if account == nil || len(body) == 0 {
 		return body, false, nil
 	}
-	deviceID := codexAccountInstallationID(account)
+	deviceID := codexAccountOSInstallationID(account, osBucket)
 	if deviceID == "" {
 		return body, false, nil
 	}

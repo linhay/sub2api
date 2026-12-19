@@ -224,19 +224,29 @@ func deriveStableUUIDv4(seed string) string {
 		b[10:16])
 }
 
-// resolveConvergedInstallationID 返回账号级恒定的 installation_id。
-// 优先使用管理员配置的真实 device_id，无则从系统管理的账号随机种子确定性派生。
+// resolveConvergedInstallationID 返回账号主 OS 桶恒定的 installation_id。
 func resolveConvergedInstallationID(account *Account, seed string) string {
+	return resolveConvergedInstallationIDForOS(account, seed, codexAccountPrimaryOSBucket(account))
+}
+
+// resolveConvergedInstallationIDForOS 返回 (account, osBucket) 级恒定的 installation_id。
+// 优先复用 codexAccountOSInstallationID，保证 off / device / session / full 四种模式
+// 对同一 (account, osBucket) 输出完全一致的 installation_id。
+func resolveConvergedInstallationIDForOS(account *Account, seed, osBucket string) string {
 	if account == nil {
 		return ""
 	}
-	if deviceID := account.GetOpenAIDeviceID(); deviceID != "" {
+	bucket := normalizeCodexOSBucket(osBucket)
+	if installID := codexAccountOSInstallationID(account, bucket); installID != "" {
+		return installID
+	}
+	if deviceID := normalizeCodexInstallationIDValue(account.GetOpenAIDeviceID()); bucket == codexAccountPrimaryOSBucket(account) && deviceID != "" {
 		return deviceID
 	}
 	if seed == "" {
 		return ""
 	}
-	return deriveStableUUIDv4("sub2api:codex-install-id:v2:" + seed)
+	return deriveStableUUIDv4("sub2api:codex-install-id:v2:" + seed + ":os:" + bucket)
 }
 
 // resolveConvergedSessionID 返回账号级恒定的 session_id（UUIDv7，与 Codex 协议对齐）。
@@ -274,12 +284,17 @@ type codexFingerprintIDs struct {
 	originalBodySessionIDCaptured bool
 }
 
-// resolveCodexFingerprintIDs 按收敛模式计算出站 ID 集合。
+// resolveCodexFingerprintIDs 按收敛模式计算出站 ID 集合（默认账号主 OS 桶）。
+func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode codexFingerprintMode) *codexFingerprintIDs {
+	return resolveCodexFingerprintIDsForOS(account, clientSessionID, mode, codexAccountPrimaryOSBucket(account))
+}
+
+// resolveCodexFingerprintIDsForOS 按收敛模式与 OS 桶计算出站 ID 集合。
 // clientSessionID 是客户端原始的 session-id 头值（连字符形式），用于 session 模式下
 // 的 thread_id 派生——每个真实 Codex 会话得到一个独立线程。
 // 返回 nil 表示 off 模式，不需要改写。
 // 注意：包含随机生成的 turn_id，调用方必须只调用一次并共享结果给头改写和体改写。
-func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode codexFingerprintMode) *codexFingerprintIDs {
+func resolveCodexFingerprintIDsForOS(account *Account, clientSessionID string, mode codexFingerprintMode, osBucket string) *codexFingerprintIDs {
 	if account == nil || mode == codexFingerprintOff {
 		return nil
 	}
@@ -294,7 +309,7 @@ func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode c
 		turnStartedAtUnixMs: time.Now().UnixMilli(),
 	}
 
-	ids.installationID = resolveConvergedInstallationID(account, seed)
+	ids.installationID = resolveConvergedInstallationIDForOS(account, seed, osBucket)
 	if ids.installationID == "" {
 		return nil
 	}
@@ -334,10 +349,14 @@ func extractClientSessionID(h http.Header) string {
 	return strings.TrimSpace(h.Get("session_id"))
 }
 
-// resolveCodexFingerprintIDsFromRequest 从客户端原始请求头中提取 session-id，
+// resolveCodexFingerprintIDsFromRequest 从客户端原始请求头中提取 session-id 与 OS 桶，
 // 结合账号配置一次性解析收敛 ID 集合。调用方应将返回的 ids 同时传给
 // applyCodexFingerprintHeaders 和 applyCodexFingerprintClientMetadata。
 func resolveCodexFingerprintIDsFromRequest(account *Account, clientHeaders http.Header) *codexFingerprintIDs {
+	return resolveCodexFingerprintIDsFromRequestForOS(account, clientHeaders, resolveCodexOSBucket(clientHeaders, account, false))
+}
+
+func resolveCodexFingerprintIDsFromRequestForOS(account *Account, clientHeaders http.Header, osBucket string) *codexFingerprintIDs {
 	if account == nil {
 		return nil
 	}
@@ -349,7 +368,7 @@ func resolveCodexFingerprintIDsFromRequest(account *Account, clientHeaders http.
 	if clientHeaders != nil {
 		clientSessionID = extractClientSessionID(clientHeaders)
 	}
-	return resolveCodexFingerprintIDs(account, clientSessionID, mode)
+	return resolveCodexFingerprintIDsForOS(account, clientSessionID, mode, osBucket)
 }
 
 // applyCodexFingerprintHeaders 按预计算的收敛 ID 改写出站 HTTP 头中的设备指纹。

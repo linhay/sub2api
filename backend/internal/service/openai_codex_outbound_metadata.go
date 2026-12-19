@@ -1,20 +1,29 @@
 package service
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
-const codexFallbackTurnMetadataContextKey = "codex_fallback_turn_metadata"
+const (
+	codexFallbackTurnMetadataContextKey = "codex_fallback_turn_metadata"
+
+	codexOSBucketMac     = "mac"
+	codexOSBucketWindows = "windows"
+	codexOSBucketLinux   = "linux"
+)
 
 type codexFallbackTurnMetadata struct {
 	accountID           int64
+	osBucket            string
 	turnID              string
 	turnStartedAtUnixMs int64
 	installationID      string
@@ -23,22 +32,112 @@ type codexFallbackTurnMetadata struct {
 	windowID            string
 }
 
-// codexAccountInstallationID 返回账号级稳定的 x-codex-installation-id：
-//  1. 优先使用账号持久化配置的 extra.openai_device_id；
-//  2. 未配置时，若账号具备可隔离的 OAuth credential namespace，则按 namespace 确定性派生稳定的 UUIDv4，
-//     避免非 Codex 入口与未回填 device_id 的 OAuth 账号完全缺失安装标识。
-func codexAccountInstallationID(account *Account) string {
+func normalizeCodexOSBucket(bucket string) string {
+	switch strings.ToLower(strings.TrimSpace(bucket)) {
+	case codexOSBucketWindows:
+		return codexOSBucketWindows
+	case codexOSBucketLinux:
+		return codexOSBucketLinux
+	default:
+		return codexOSBucketMac
+	}
+}
+
+// classifyCodexUAOSBucket 按与 cluster-gateway/router/codex_ua.go 同源的规则
+// 将 User-Agent 归类为 mac / windows / linux 三个 OS 桶，未知一律回落 mac。
+func classifyCodexUAOSBucket(ua string) string {
+	lower := strings.ToLower(strings.TrimSpace(ua))
+	switch {
+	case strings.Contains(lower, "windows"), strings.Contains(lower, "win32"), strings.Contains(lower, "win64"):
+		return codexOSBucketWindows
+	case strings.Contains(lower, "ubuntu"), strings.Contains(lower, "linux"), strings.Contains(lower, "debian"), strings.Contains(lower, "fedora"), strings.Contains(lower, "x11"):
+		return codexOSBucketLinux
+	case strings.Contains(lower, "mac os"), strings.Contains(lower, "macos"), strings.Contains(lower, "darwin"), strings.Contains(lower, "macintel"):
+		return codexOSBucketMac
+	default:
+		return codexOSBucketMac
+	}
+}
+
+// resolveCodexEffectiveOutboundUserAgent 预测当前请求最终生效的出站 User-Agent，
+// 使 installation_id 的 OS 分桶与实际出站 User-Agent 的 OS 保持严格一致。
+func resolveCodexEffectiveOutboundUserAgent(clientHeaders http.Header, account *Account, forceCodexCLI bool) string {
+	overrideUA := ""
+	if !forceCodexCLI && account != nil {
+		overrideUA = strings.TrimSpace(account.GetOpenAIUserAgent())
+	}
+	if codexIdentityEnforcement.Load() {
+		return resolveCodexOutboundIdentity(overrideUA).userAgent
+	}
+	candidateUA := ""
+	if forceCodexCLI {
+		candidateUA = CodexCanonicalUserAgent()
+	} else if overrideUA != "" {
+		candidateUA = overrideUA
+	} else if clientHeaders != nil {
+		candidateUA = strings.TrimSpace(clientHeaders.Get("user-agent"))
+	}
+	if _, pairedUA, ok := openai.PairCodexClientIdentity(candidateUA); ok {
+		return pairedUA
+	}
+	return resolveCodexOutboundIdentity(overrideUA).userAgent
+}
+
+func resolveCodexOSBucket(clientHeaders http.Header, account *Account, forceCodexCLI bool) string {
+	return classifyCodexUAOSBucket(resolveCodexEffectiveOutboundUserAgent(clientHeaders, account, forceCodexCLI))
+}
+
+func (s *OpenAIGatewayService) codexRequestOSBucket(c *gin.Context, account *Account) string {
+	var clientHeaders http.Header
+	if c != nil && c.Request != nil {
+		clientHeaders = c.Request.Header
+	}
+	forceCodexCLI := s != nil && s.cfg != nil && s.cfg.Gateway.ForceCodexCLI
+	return resolveCodexOSBucket(clientHeaders, account, forceCodexCLI)
+}
+
+// normalizeCodexInstallationIDValue 对齐官方 vendor/openai-codex 的 UUID 归一化规则：
+// 合法 UUID 统一转为 36 字符小写标准串；非 UUID 历史测试值原样保留。
+func normalizeCodexInstallationIDValue(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if parsed, err := uuid.Parse(trimmed); err == nil {
+		return parsed.String()
+	}
+	return trimmed
+}
+
+func codexAccountPrimaryOSBucket(account *Account) string {
+	return resolveCodexOSBucket(nil, account, false)
+}
+
+// codexAccountOSInstallationID 返回 (账号, OS 桶) 级恒定的 x-codex-installation-id（RFC 4122 小写 UUIDv4）：
+//  1. 命中账号主 OS 桶（账号自定义 UA 或当前规范出站 UA 对应的 OS 桶）时，优先复用持久化配置的 extra.openai_device_id（合法 UUID 自动小写归一化）；
+//  2. 有 OAuth credential namespace 时，按 namespace + ":os:<bucket>" 确定性派生与 OS 绑定的恒定 UUIDv4；
+//  3. 仅配置了 openai_device_id 而无 namespace 时，非主 OS 桶基于 device_id + bucket 确定性派生 UUIDv4。
+func codexAccountOSInstallationID(account *Account, osBucket string) string {
 	if account == nil || !account.UsesOpenAICodexProtocol() {
 		return ""
 	}
-	if deviceID := strings.TrimSpace(account.GetOpenAIDeviceID()); deviceID != "" {
+	bucket := normalizeCodexOSBucket(osBucket)
+	deviceID := normalizeCodexInstallationIDValue(account.GetOpenAIDeviceID())
+	if bucket == codexAccountPrimaryOSBucket(account) && deviceID != "" {
 		return deviceID
 	}
-	namespace := codexAccountIdentityNamespace(account)
-	if namespace == "" {
-		return ""
+	if namespace := codexAccountIdentityNamespace(account); namespace != "" {
+		return deriveStableUUIDv4("sub2api:codex-installation-id:" + codexAccountIdentityNamespaceVersion + ":" + namespace + ":os:" + bucket)
 	}
-	return deriveStableUUIDv4("sub2api:codex-installation-id:" + codexAccountIdentityNamespaceVersion + ":" + namespace)
+	if deviceID != "" {
+		return deriveStableUUIDv4("sub2api:codex-installation-id:" + codexAccountIdentityNamespaceVersion + ":device:" + deviceID + ":os:" + bucket)
+	}
+	return ""
+}
+
+// codexAccountInstallationID 返回账号主 OS 桶的账号级稳定 x-codex-installation-id。
+func codexAccountInstallationID(account *Account) string {
+	return codexAccountOSInstallationID(account, codexAccountPrimaryOSBucket(account))
 }
 
 func newCodexFallbackTurnID() string {
@@ -70,10 +169,19 @@ func stagedCodexFallbackTurnMetadata(c *gin.Context, account *Account) *codexFal
 }
 
 func ensureStagedCodexFallbackTurnMetadata(c *gin.Context, account *Account, apiKeyID int64, fallbackSession string) *codexFallbackTurnMetadata {
+	var clientHeaders http.Header
+	if c != nil && c.Request != nil {
+		clientHeaders = c.Request.Header
+	}
+	return ensureStagedCodexFallbackTurnMetadataForOS(c, account, apiKeyID, fallbackSession, resolveCodexOSBucket(clientHeaders, account, false))
+}
+
+func ensureStagedCodexFallbackTurnMetadataForOS(c *gin.Context, account *Account, apiKeyID int64, fallbackSession, osBucket string) *codexFallbackTurnMetadata {
 	if account == nil || !account.UsesOpenAICodexProtocol() {
 		return nil
 	}
-	if existing := stagedCodexFallbackTurnMetadata(c, account); existing != nil {
+	bucket := normalizeCodexOSBucket(osBucket)
+	if existing := stagedCodexFallbackTurnMetadata(c, account); existing != nil && existing.osBucket == bucket {
 		return existing
 	}
 
@@ -101,24 +209,47 @@ func ensureStagedCodexFallbackTurnMetadata(c *gin.Context, account *Account, api
 		rawWindow = rawThread + ":0"
 	}
 
-	sessionID := scopeCodexAccountIdentityValue(identitySource, apiKeyID, "session", rawSession)
-	threadID := scopeCodexAccountIdentityValue(identitySource, apiKeyID, "session", rawThread)
-	windowID := scopeCodexAccountIdentityValue(identitySource, apiKeyID, "window", rawWindow)
+	sessionID := scopeCodexAccountIdentityValueForOS(identitySource, apiKeyID, "session", rawSession, bucket)
+	threadID := scopeCodexAccountIdentityValueForOS(identitySource, apiKeyID, "session", rawThread, bucket)
+	windowID := scopeCodexAccountIdentityValueForOS(identitySource, apiKeyID, "window", rawWindow, bucket)
 	if windowID == "" && threadID != "" {
 		windowID = threadID + ":0"
 	}
 
 	meta := &codexFallbackTurnMetadata{
 		accountID:           account.ID,
+		osBucket:            bucket,
 		turnID:              newCodexFallbackTurnID(),
 		turnStartedAtUnixMs: time.Now().UnixMilli(),
-		installationID:      codexAccountInstallationID(identitySource),
+		installationID:      codexAccountOSInstallationID(identitySource, bucket),
 		sessionID:           sessionID,
 		threadID:            threadID,
 		windowID:            windowID,
 	}
 	stageCodexFallbackTurnMetadata(c, meta)
 	return meta
+}
+
+func rewriteExistingTurnMetadataInstallationID(rawJSON, installID string) (string, bool) {
+	rawJSON = strings.TrimSpace(rawJSON)
+	installID = strings.TrimSpace(installID)
+	if rawJSON == "" || installID == "" {
+		return rawJSON, false
+	}
+	metadata := map[string]any{}
+	if err := json.Unmarshal([]byte(rawJSON), &metadata); err != nil || metadata == nil {
+		return rawJSON, false
+	}
+	existing, ok := metadata["installation_id"].(string)
+	if !ok || strings.TrimSpace(existing) == "" || existing == installID {
+		return rawJSON, false
+	}
+	metadata["installation_id"] = installID
+	rebuilt, err := marshalCodexTurnMetadata(metadata)
+	if err != nil {
+		return rawJSON, false
+	}
+	return string(rebuilt), true
 }
 
 func buildMinimalCodexTurnMetadataJSON(turnID string, startedAtMs int64, installID, sessionID, threadID, windowID string) (string, bool) {
@@ -160,8 +291,16 @@ func clientHasInboundTurnMetadataHeader(c *gin.Context) bool {
 }
 
 // applyCodexFallbackClientMetadataMap 在非 Codex 入口（客户端未携带安装标识 / window_id / turn_metadata）时，
-// 为请求体 client_metadata 补齐最小合规默认值，并暂存本轮 turn_id 供出站头复用以保持头体一致。
+// 为请求体 client_metadata 补齐最小合规默认值，并确保 installation_id 恒定收敛为 (account, osBucket)。
 func applyCodexFallbackClientMetadataMap(c *gin.Context, account *Account, reqBody map[string]any, fallbackSession string) bool {
+	var clientHeaders http.Header
+	if c != nil && c.Request != nil {
+		clientHeaders = c.Request.Header
+	}
+	return applyCodexFallbackClientMetadataMapForOS(c, account, reqBody, fallbackSession, resolveCodexOSBucket(clientHeaders, account, false))
+}
+
+func applyCodexFallbackClientMetadataMapForOS(c *gin.Context, account *Account, reqBody map[string]any, fallbackSession, osBucket string) bool {
 	if reqBody == nil || account == nil || !account.UsesOpenAICodexProtocol() {
 		return false
 	}
@@ -173,7 +312,7 @@ func applyCodexFallbackClientMetadataMap(c *gin.Context, account *Account, reqBo
 		}
 	}
 
-	meta := ensureStagedCodexFallbackTurnMetadata(c, account, getAPIKeyIDFromContext(c), fallbackSession)
+	meta := ensureStagedCodexFallbackTurnMetadataForOS(c, account, getAPIKeyIDFromContext(c), fallbackSession, osBucket)
 	if meta == nil {
 		return false
 	}
@@ -192,27 +331,34 @@ func applyCodexFallbackClientMetadataMap(c *gin.Context, account *Account, reqBo
 	}
 
 	changed := false
-	if v, _ := cm["x-codex-installation-id"].(string); strings.TrimSpace(v) == "" && meta.installationID != "" {
-		cm["x-codex-installation-id"] = meta.installationID
-		changed = true
+	if meta.installationID != "" {
+		if v, _ := cm["x-codex-installation-id"].(string); strings.TrimSpace(v) != meta.installationID {
+			cm["x-codex-installation-id"] = meta.installationID
+			changed = true
+		}
 	}
 	if v, _ := cm["x-codex-window-id"].(string); strings.TrimSpace(v) == "" && meta.windowID != "" {
 		cm["x-codex-window-id"] = meta.windowID
 		changed = true
 	}
-	if v, _ := cm[openAIWSTurnMetadataHeader].(string); strings.TrimSpace(v) == "" && !clientHasInboundTurnMetadataHeader(c) {
-		installID, _ := cm["x-codex-installation-id"].(string)
-		if strings.TrimSpace(installID) == "" {
-			installID = meta.installationID
+	if v, _ := cm[openAIWSTurnMetadataHeader].(string); strings.TrimSpace(v) == "" {
+		if !clientHasInboundTurnMetadataHeader(c) {
+			installID, _ := cm["x-codex-installation-id"].(string)
+			if strings.TrimSpace(installID) == "" {
+				installID = meta.installationID
+			}
+			windowID, _ := cm["x-codex-window-id"].(string)
+			if strings.TrimSpace(windowID) == "" {
+				windowID = meta.windowID
+			}
+			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(meta.turnID, meta.turnStartedAtUnixMs, installID, meta.sessionID, meta.threadID, windowID); ok {
+				cm[openAIWSTurnMetadataHeader] = turnJSON
+				changed = true
+			}
 		}
-		windowID, _ := cm["x-codex-window-id"].(string)
-		if strings.TrimSpace(windowID) == "" {
-			windowID = meta.windowID
-		}
-		if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(meta.turnID, meta.turnStartedAtUnixMs, installID, meta.sessionID, meta.threadID, windowID); ok {
-			cm[openAIWSTurnMetadataHeader] = turnJSON
-			changed = true
-		}
+	} else if updatedTurn, ok := rewriteExistingTurnMetadataInstallationID(v, meta.installationID); ok {
+		cm[openAIWSTurnMetadataHeader] = updatedTurn
+		changed = true
 	}
 	if changed {
 		reqBody["client_metadata"] = cm
@@ -223,6 +369,14 @@ func applyCodexFallbackClientMetadataMap(c *gin.Context, account *Account, reqBo
 // applyCodexFallbackClientMetadataRaw 是 applyCodexFallbackClientMetadataMap 的 raw JSON 字节版本，
 // 供 Passthrough 与 WebSocket 热路径复用，避免全量反序列化。
 func applyCodexFallbackClientMetadataRaw(c *gin.Context, account *Account, body []byte, fallbackSession string) ([]byte, bool, error) {
+	var clientHeaders http.Header
+	if c != nil && c.Request != nil {
+		clientHeaders = c.Request.Header
+	}
+	return applyCodexFallbackClientMetadataRawForOS(c, account, body, fallbackSession, resolveCodexOSBucket(clientHeaders, account, false))
+}
+
+func applyCodexFallbackClientMetadataRawForOS(c *gin.Context, account *Account, body []byte, fallbackSession, osBucket string) ([]byte, bool, error) {
 	if len(body) == 0 || account == nil || !account.UsesOpenAICodexProtocol() {
 		return body, false, nil
 	}
@@ -230,7 +384,7 @@ func applyCodexFallbackClientMetadataRaw(c *gin.Context, account *Account, body 
 		return body, false, nil
 	}
 
-	meta := ensureStagedCodexFallbackTurnMetadata(c, account, getAPIKeyIDFromContext(c), fallbackSession)
+	meta := ensureStagedCodexFallbackTurnMetadataForOS(c, account, getAPIKeyIDFromContext(c), fallbackSession, osBucket)
 	if meta == nil {
 		return body, false, nil
 	}
@@ -239,7 +393,7 @@ func applyCodexFallbackClientMetadataRaw(c *gin.Context, account *Account, body 
 	changed := false
 
 	existingInstall := strings.TrimSpace(gjson.GetBytes(next, "client_metadata.x-codex-installation-id").String())
-	if existingInstall == "" && meta.installationID != "" {
+	if meta.installationID != "" && existingInstall != meta.installationID {
 		updated, err := sjson.SetBytes(next, "client_metadata.x-codex-installation-id", meta.installationID)
 		if err != nil {
 			return body, false, err
@@ -261,41 +415,60 @@ func applyCodexFallbackClientMetadataRaw(c *gin.Context, account *Account, body 
 	}
 
 	existingTurn := strings.TrimSpace(gjson.GetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader).String())
-	if existingTurn == "" && !clientHasInboundTurnMetadataHeader(c) {
-		if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(meta.turnID, meta.turnStartedAtUnixMs, existingInstall, meta.sessionID, meta.threadID, existingWindow); ok {
-			updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, turnJSON)
-			if err != nil {
-				return body, false, err
+	if existingTurn == "" {
+		if !clientHasInboundTurnMetadataHeader(c) {
+			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(meta.turnID, meta.turnStartedAtUnixMs, existingInstall, meta.sessionID, meta.threadID, existingWindow); ok {
+				updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, turnJSON)
+				if err != nil {
+					return body, false, err
+				}
+				next = updated
+				changed = true
 			}
-			next = updated
-			changed = true
 		}
+	} else if updatedTurn, ok := rewriteExistingTurnMetadataInstallationID(existingTurn, meta.installationID); ok {
+		updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, updatedTurn)
+		if err != nil {
+			return body, false, err
+		}
+		next = updated
+		changed = true
 	}
 
 	return next, changed, nil
 }
 
 // applyCodexOutboundFallbackHeaders 在出站头已执行完会话补齐与账号隔离之后、指纹收敛之前调用：
-// 1. 缺失 x-codex-installation-id 时补齐账号级稳定安装标识；
+// 1. 强制将 x-codex-installation-id 收敛为 (account, osBucket) 恒定值；
 // 2. 缺失 x-codex-window-id 时基于 thread-id 派生 <thread-id>:0；
-// 3. 缺失 x-codex-turn-metadata 时合成最小合规 JSON（复用正文阶段暂存的 turn_id 与时间戳）。
+// 3. 缺失 x-codex-turn-metadata 时合成最小合规 JSON，已有时同步其 installation_id。
 func applyCodexOutboundFallbackHeaders(c *gin.Context, account *Account, headers http.Header, isCompact bool) {
+	var clientHeaders http.Header
+	if c != nil && c.Request != nil {
+		clientHeaders = c.Request.Header
+	} else {
+		clientHeaders = headers
+	}
+	applyCodexOutboundFallbackHeadersForOS(c, account, headers, isCompact, resolveCodexOSBucket(clientHeaders, account, false))
+}
+
+func applyCodexOutboundFallbackHeadersForOS(c *gin.Context, account *Account, headers http.Header, isCompact bool, osBucket string) {
 	if headers == nil || account == nil || !account.UsesOpenAICodexProtocol() || isCompact {
 		return
 	}
 
 	identitySource := codexAccountIdentitySource(c, account)
-	if strings.TrimSpace(headers.Get("x-codex-installation-id")) == "" {
-		if installID := codexAccountInstallationID(identitySource); installID != "" {
-			headers.Set("x-codex-installation-id", installID)
-		}
+	installID := codexAccountOSInstallationID(identitySource, osBucket)
+	if installID != "" {
+		headers.Set("x-codex-installation-id", installID)
 	}
 	if strings.TrimSpace(headers.Get("x-codex-window-id")) == "" {
 		if threadID := strings.TrimSpace(headers.Get("thread-id")); threadID != "" {
 			headers.Set("x-codex-window-id", threadID+":0")
 		}
 	}
-	if strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader)) == "" {
+	existingTurn := strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader))
+	if existingTurn == "" {
 		turnID := ""
 		startedAtMs := int64(0)
 		if staged := stagedCodexFallbackTurnMetadata(c, account); staged != nil {
@@ -312,5 +485,7 @@ func applyCodexOutboundFallbackHeaders(c *gin.Context, account *Account, headers
 		); ok {
 			headers.Set(openAIWSTurnMetadataHeader, turnJSON)
 		}
+	} else if updatedTurn, ok := rewriteExistingTurnMetadataInstallationID(existingTurn, installID); ok {
+		headers.Set(openAIWSTurnMetadataHeader, updatedTurn)
 	}
 }

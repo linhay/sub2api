@@ -618,8 +618,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if codexResult.Modified {
 			markDecodedModified()
 		}
+		osBucket := s.codexRequestOSBucket(c, account)
 		// 带真实 device_id 时补齐 client_metadata 安装标识，与真实 Codex 对齐（compact 形态不同，跳过）。
-		if !isCompactRequest && applyCodexClientMetadata(decoded, account) {
+		if !isCompactRequest && applyCodexClientMetadataForOS(decoded, account, osBucket) {
 			markDecodedModified()
 		}
 		if currentClientPromptCacheKey, ok := decoded["prompt_cache_key"].(string); ok {
@@ -628,10 +629,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// Account namespace is orthogonal to fingerprint convergence: preserve
 		// each client's identity cardinality, but never reuse it across OAuth
 		// credentials after scheduler failover.
-		if !isCompactRequest && applyCodexAccountIdentityClientMetadataMap(decoded, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c)) {
+		if !isCompactRequest && applyCodexAccountIdentityClientMetadataMapForOS(decoded, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket) {
 			markDecodedModified()
 		}
-		if !isCompactRequest && applyCodexFallbackClientMetadataMap(c, account, decoded, clientPromptCacheKey) {
+		if !isCompactRequest && applyCodexFallbackClientMetadataMapForOS(c, account, decoded, clientPromptCacheKey, osBucket) {
 			markDecodedModified()
 		}
 		stageCodexFingerprintIDs(c, nil)
@@ -642,7 +643,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if c != nil && c.Request != nil {
 				clientHeaders = c.Request.Header
 			}
-			fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
+			fpIDs := resolveCodexFingerprintIDsFromRequestForOS(account, clientHeaders, osBucket)
 			if fpIDs != nil {
 				if applyCodexFingerprintClientMetadata(decoded, fpIDs) {
 					markDecodedModified()
@@ -1682,8 +1683,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 
 	// 账号 namespace 不改变客户端身份基数，但确保 scheduler failover 后不会把
 	// 同一组 Codex IDs 发送给另一份 OAuth 凭据。可选指纹收敛随后仍可覆盖这些值。
-	applyCodexAccountIdentityHeaders(req.Header, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
-	applyCodexOutboundFallbackHeaders(c, account, req.Header, isOpenAIResponsesCompactPath(c))
+	osBucket := s.codexRequestOSBucket(c, account)
+	applyCodexAccountIdentityHeadersForOS(req.Header, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), osBucket)
+	applyCodexOutboundFallbackHeadersForOS(c, account, req.Header, isOpenAIResponsesCompactPath(c), osBucket)
 
 	// 指纹收敛：使用 Forward() 中预计算的收敛 ID 改写出站头，与请求体使用同一份 IDs。
 	applyStagedCodexFingerprintHeaders(c, account, req.Header)

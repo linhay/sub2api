@@ -491,7 +491,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if c != nil && c.Request != nil {
 			clientHeaders = c.Request.Header
 		}
-		fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
+		osBucket := s.codexRequestOSBucket(c, account)
+		fpIDs := resolveCodexFingerprintIDsFromRequestForOS(account, clientHeaders, osBucket)
 		if fpIDs != nil {
 			fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(body, fpIDs)
 			if fpErr != nil {

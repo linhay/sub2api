@@ -1050,19 +1050,21 @@ func (s *OpenAIGatewayService) prepareOpenAIVideoTurnPayload(
 	ensureOpenAIVideoReasoningInclude(decoded)
 
 	clientPromptCacheKey, _ := decoded["prompt_cache_key"].(string)
-	_ = applyCodexClientMetadata(decoded, account)
-	_ = applyCodexAccountIdentityClientMetadataMap(
+	osBucket := s.codexRequestOSBucket(c, account)
+	_ = applyCodexClientMetadataForOS(decoded, account, osBucket)
+	_ = applyCodexAccountIdentityClientMetadataMapForOS(
 		decoded,
 		codexAccountIdentitySource(c, account),
 		getAPIKeyIDFromContext(c),
 		codexClientSessionID(c),
+		osBucket,
 	)
 	stageCodexFingerprintIDs(c, nil)
 	var clientHeaders http.Header
 	if c != nil && c.Request != nil {
 		clientHeaders = c.Request.Header
 	}
-	fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
+	fpIDs := resolveCodexFingerprintIDsFromRequestForOS(account, clientHeaders, osBucket)
 	if fpIDs != nil {
 		_ = applyCodexFingerprintClientMetadata(decoded, fpIDs)
 	}

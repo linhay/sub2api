@@ -164,8 +164,9 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	if metadata := strings.TrimSpace(turnMetadata); metadata != "" {
 		headers.Set(openAIWSTurnMetadataHeader, metadata)
 	}
-	applyCodexAccountIdentityHeaders(headers, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
-	applyCodexOutboundFallbackHeaders(c, account, headers, false)
+	osBucket := s.codexRequestOSBucket(c, account)
+	applyCodexAccountIdentityHeadersForOS(headers, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), osBucket)
+	applyCodexOutboundFallbackHeadersForOS(c, account, headers, false, osBucket)
 	applyStagedCodexFingerprintHeaders(c, account, headers)
 
 	if account != nil && account.UsesOpenAICodexProtocol() {

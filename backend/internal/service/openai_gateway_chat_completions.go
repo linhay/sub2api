@@ -333,9 +333,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		} else if promptCacheKey != "" {
 			reqBody["prompt_cache_key"] = promptCacheKey
 		}
-		applyCodexAccountIdentityClientMetadataMap(reqBody, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
-		applyCodexClientMetadata(reqBody, account)
-		applyCodexFallbackClientMetadataMap(c, account, reqBody, promptCacheKey)
+		osBucket := s.codexRequestOSBucket(c, account)
+		applyCodexAccountIdentityClientMetadataMapForOS(reqBody, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket)
+		applyCodexClientMetadataForOS(reqBody, account, osBucket)
+		applyCodexFallbackClientMetadataMapForOS(c, account, reqBody, promptCacheKey, osBucket)
 		responsesBody, err = json.Marshal(reqBody)
 		if err != nil {
 			return nil, fmt.Errorf("remarshal after codex transform: %w", err)

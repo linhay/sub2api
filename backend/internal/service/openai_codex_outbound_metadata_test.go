@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -162,4 +163,152 @@ func TestPassthroughOAuthForcesSSEAcceptOnNonCompact(t *testing.T) {
 	require.NotEmpty(t, upstreamReq.Header.Get("x-codex-installation-id"))
 	require.NotEmpty(t, upstreamReq.Header.Get("x-codex-window-id"))
 	require.NotEmpty(t, upstreamReq.Header.Get(openAIWSTurnMetadataHeader))
+}
+
+func requireCodexOfficialUUIDv4(t *testing.T, id string) {
+	t.Helper()
+	require.Len(t, id, 36)
+	require.Equal(t, strings.ToLower(id), id, "official codex installation_id must be lowercase")
+	parsed, err := uuid.Parse(id)
+	require.NoError(t, err)
+	require.Equal(t, uuid.Version(4), parsed.Version(), "official codex installation_id must be UUIDv4")
+	require.Equal(t, uuid.RFC4122, parsed.Variant(), "official codex installation_id must be RFC 4122 variant 1")
+}
+
+func TestCodexInstallationIDAccountOSConstant_FormatAndNormalization(t *testing.T) {
+	// 1. 大写 openai_device_id 命中主 OS 桶时应归一化为 36 字符小写 UUID
+	upperUUID := "550E8400-E29B-41D4-A716-446655440000"
+	accWithDevice := &Account{
+		ID:          101,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"chatgpt_account_id": "acct-os-101"},
+		Extra:       map[string]any{"openai_device_id": upperUUID},
+	}
+	primaryBucket := codexAccountPrimaryOSBucket(accWithDevice)
+	primaryID := codexAccountOSInstallationID(accWithDevice, primaryBucket)
+	requireCodexOfficialUUIDv4(t, primaryID)
+	require.Equal(t, strings.ToLower(upperUUID), primaryID)
+
+	// 2. 同一账号跨 mac / windows / linux 三个 OS 桶生成 3 个彼此不同且恒定的标准 UUIDv4
+	macID := codexAccountOSInstallationID(accWithDevice, codexOSBucketMac)
+	winID := codexAccountOSInstallationID(accWithDevice, codexOSBucketWindows)
+	linuxID := codexAccountOSInstallationID(accWithDevice, codexOSBucketLinux)
+	requireCodexOfficialUUIDv4(t, macID)
+	requireCodexOfficialUUIDv4(t, winID)
+	requireCodexOfficialUUIDv4(t, linuxID)
+	require.NotEqual(t, macID, winID)
+	require.NotEqual(t, macID, linuxID)
+	require.NotEqual(t, winID, linuxID)
+	require.Equal(t, macID, codexAccountOSInstallationID(accWithDevice, codexOSBucketMac))
+	require.Equal(t, winID, codexAccountOSInstallationID(accWithDevice, codexOSBucketWindows))
+	require.Equal(t, linuxID, codexAccountOSInstallationID(accWithDevice, codexOSBucketLinux))
+
+	// 3. 不同账号在同一 OS 桶下保持隔离（failover 不共享）
+	otherAcc := &Account{
+		ID:          102,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"chatgpt_account_id": "acct-os-102"},
+	}
+	require.NotEqual(t, macID, codexAccountOSInstallationID(otherAcc, codexOSBucketMac))
+	require.NotEqual(t, winID, codexAccountOSInstallationID(otherAcc, codexOSBucketWindows))
+	require.NotEqual(t, linuxID, codexAccountOSInstallationID(otherAcc, codexOSBucketLinux))
+}
+
+func TestCodexInstallationIDAccountOSConstant_AllThreeCarriersAndMultiUser(t *testing.T) {
+	acc := &Account{
+		ID:          201,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Credentials: map[string]any{"chatgpt_account_id": "acct-os-201"},
+	}
+	expectedMac := codexAccountOSInstallationID(acc, codexOSBucketMac)
+	expectedWin := codexAccountOSInstallationID(acc, codexOSBucketWindows)
+	requireCodexOfficialUUIDv4(t, expectedMac)
+	requireCodexOfficialUUIDv4(t, expectedWin)
+	require.NotEqual(t, expectedMac, expectedWin)
+
+	// 不同 apiKeyID、不同客户端传入 installation_id，在同一 (account, mac) 下必须三载体完全一致
+	for _, tc := range []struct {
+		apiKeyID      int64
+		clientInstall string
+		clientSession string
+	}{
+		{apiKeyID: 1001, clientInstall: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", clientSession: "019d7000-0000-7000-8000-000000000001"},
+		{apiKeyID: 2002, clientInstall: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", clientSession: "019d7000-0000-7000-8000-000000000002"},
+	} {
+		h := make(http.Header)
+		h.Set("x-codex-installation-id", tc.clientInstall)
+		h.Set("session_id", tc.clientSession)
+		h.Set("x-codex-turn-metadata", `{"installation_id":"`+tc.clientInstall+`","session_id":"`+tc.clientSession+`","sandbox":"seatbelt"}`)
+		applyCodexAccountIdentityHeadersForOS(h, acc, tc.apiKeyID, codexOSBucketMac)
+		require.Equal(t, expectedMac, h.Get("x-codex-installation-id"))
+		var hdrMeta map[string]any
+		require.NoError(t, json.Unmarshal([]byte(h.Get("x-codex-turn-metadata")), &hdrMeta))
+		require.Equal(t, expectedMac, hdrMeta["installation_id"])
+		require.Equal(t, "seatbelt", hdrMeta["sandbox"])
+
+		body := []byte(`{"model":"gpt-5.6-sol","client_metadata":{"x-codex-installation-id":"` + tc.clientInstall + `","x-codex-turn-metadata":"{\"installation_id\":\"` + tc.clientInstall + `\",\"session_id\":\"` + tc.clientSession + `\"}"}}`)
+		updated, changed, err := applyCodexAccountIdentityClientMetadataRawForOS(body, acc, tc.apiKeyID, tc.clientSession, codexOSBucketMac)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Equal(t, expectedMac, gjson.GetBytes(updated, "client_metadata.x-codex-installation-id").String())
+		var bodyMeta map[string]any
+		require.NoError(t, json.Unmarshal([]byte(gjson.GetBytes(updated, "client_metadata.x-codex-turn-metadata").String()), &bodyMeta))
+		require.Equal(t, expectedMac, bodyMeta["installation_id"])
+	}
+
+	// Memory 类 turn metadata 本身不含 installation_id 时，不应强行塞入 installation_id
+	memHeaders := make(http.Header)
+	memHeaders.Set("x-codex-turn-metadata", `{"turn_id":"019d7000-0000-7000-8000-000000000099","sandbox":"none"}`)
+	applyCodexAccountIdentityHeadersForOS(memHeaders, acc, 1001, codexOSBucketMac)
+	var memMeta map[string]any
+	require.NoError(t, json.Unmarshal([]byte(memHeaders.Get("x-codex-turn-metadata")), &memMeta))
+	_, hasInstall := memMeta["installation_id"]
+	require.False(t, hasInstall, "memory turn metadata without installation_id should not inject one")
+}
+
+func TestCodexInstallationIDAccountOSConstant_ConsistentAcrossFingerprintModesAndEnforcement(t *testing.T) {
+	seed := uuid.NewString()
+	baseAccount := func(mode string) *Account {
+		return &Account{
+			ID:          301,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Credentials: map[string]any{"chatgpt_account_id": "acct-os-301"},
+			Extra: map[string]any{
+				codexFingerprintModeExtraKey: mode,
+				codexFingerprintSeedExtraKey: seed,
+			},
+		}
+	}
+
+	for _, bucket := range []string{codexOSBucketMac, codexOSBucketWindows, codexOSBucketLinux} {
+		offID := codexAccountOSInstallationID(baseAccount("off"), bucket)
+		requireCodexOfficialUUIDv4(t, offID)
+		for _, mode := range []string{"device", "session", "full"} {
+			ids := resolveCodexFingerprintIDsForOS(baseAccount(mode), "client-sess-1", codexFingerprintMode(mode), bucket)
+			require.NotNil(t, ids)
+			require.Equal(t, offID, ids.installationID, "mode=%s bucket=%s must match off mode installation_id", mode, bucket)
+		}
+	}
+
+	// 校验 codexIdentityEnforcement 开关对 OS 分桶的影响：关闭时跟随合法客户端 UA，开启时与强写规范 UA 对齐
+	prevEnforce := codexIdentityEnforcement.Load()
+	defer codexIdentityEnforcement.Store(prevEnforce)
+
+	macHeaders := make(http.Header)
+	macHeaders.Set("User-Agent", "codex_cli_rs/0.118.0 (Mac OS 15.4.0; arm64) Apple_Terminal")
+	winHeaders := make(http.Header)
+	winHeaders.Set("User-Agent", "codex_cli_rs/0.118.0 (Windows 11; x86_64) WindowsTerminal")
+
+	codexIdentityEnforcement.Store(false)
+	require.Equal(t, codexOSBucketMac, resolveCodexOSBucket(macHeaders, baseAccount("off"), false))
+	require.Equal(t, codexOSBucketWindows, resolveCodexOSBucket(winHeaders, baseAccount("off"), false))
+
+	codexIdentityEnforcement.Store(true)
+	canonicalBucket := classifyCodexUAOSBucket(CodexCanonicalUserAgent())
+	require.Equal(t, canonicalBucket, resolveCodexOSBucket(macHeaders, baseAccount("off"), false))
+	require.Equal(t, canonicalBucket, resolveCodexOSBucket(winHeaders, baseAccount("off"), false))
 }

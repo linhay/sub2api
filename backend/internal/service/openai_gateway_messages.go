@@ -278,9 +278,10 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		if codexResult.PromptCacheKey != "" {
 			promptCacheKey = codexResult.PromptCacheKey
 		}
-		applyCodexAccountIdentityClientMetadataMap(reqBody, codexAccountIdentitySource(c, account), apiKeyID, codexClientSessionID(c))
-		applyCodexClientMetadata(reqBody, account)
-		applyCodexFallbackClientMetadataMap(c, account, reqBody, promptCacheKey)
+		osBucket := s.codexRequestOSBucket(c, account)
+		applyCodexAccountIdentityClientMetadataMapForOS(reqBody, codexAccountIdentitySource(c, account), apiKeyID, codexClientSessionID(c), osBucket)
+		applyCodexClientMetadataForOS(reqBody, account, osBucket)
+		applyCodexFallbackClientMetadataMapForOS(c, account, reqBody, promptCacheKey, osBucket)
 		delete(reqBody, "prompt_cache_key")
 		if shouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
 			compatTurnState = s.getOpenAICompatSessionTurnState(ctx, c, account, promptCacheKey)
