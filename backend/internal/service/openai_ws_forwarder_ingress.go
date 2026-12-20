@@ -944,7 +944,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if result.UpstreamTerminalEvent == "response.completed" || result.UpstreamTerminalEvent == "response.done" {
 				bridgeLastResponseID = responseID
 			}
-			if responseID != "" && stateStore != nil {
+			if _, pinned := PinnedAccountIDFromContext(ctx); !pinned && responseID != "" && stateStore != nil {
 				ttl := s.openAIWSResponseStickyTTL()
 				logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
 			}
@@ -2229,7 +2229,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			lastTurnPayload = nil
 		}
 
-		if responseID != "" && stateStore != nil {
+		if _, pinned := PinnedAccountIDFromContext(ctx); !pinned && responseID != "" && stateStore != nil {
 			ttl := s.openAIWSResponseStickyTTL()
 			logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
 			stateStore.BindResponseConn(responseID, connID, ttl)

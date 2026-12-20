@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -174,6 +175,14 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
 		ctx = service.WithHeaderOverrideRequestScope(ctx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
+		pinnedAccountID, pinStatus, pinCode, pinMsg, pinOK := parsePinnedAccountHeader(c, apiKey)
+		if !pinOK {
+			AbortWithError(c, pinStatus, pinCode, pinMsg)
+			return
+		}
+		if pinnedAccountID > 0 {
+			ctx = service.WithPinnedAccountID(ctx, pinnedAccountID)
+		}
 		c.Request = c.Request.WithContext(ctx)
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
 		// Async image task polling only reads data that already belongs to the
@@ -482,4 +491,21 @@ func abortIfAPIKeyLookupClientGone(c *gin.Context, err error) bool {
 	}
 	logger.FromContext(ctx).Warn("api key lookup failed", zap.Error(err))
 	return false
+}
+
+// parsePinnedAccountHeader 解析并鉴权管理员直通账号请求头 X-Sub2API-Account-ID。
+// 未携带请求头时返回 (0, 0, "", "", true)；非管理员携带返回 403；格式非法返回 400。
+func parsePinnedAccountHeader(c *gin.Context, apiKey *service.APIKey) (int64, int, string, string, bool) {
+	raw := strings.TrimSpace(c.GetHeader(service.HeaderPinnedAccountID))
+	if raw == "" {
+		return 0, 0, "", "", true
+	}
+	if apiKey == nil || apiKey.User == nil || !apiKey.User.IsAdmin() {
+		return 0, http.StatusForbidden, "PINNED_ACCOUNT_FORBIDDEN", "Only admin API keys can use " + service.HeaderPinnedAccountID, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, http.StatusBadRequest, "INVALID_PINNED_ACCOUNT_ID", service.HeaderPinnedAccountID + " must be a positive integer", false
+	}
+	return id, 0, "", "", true
 }

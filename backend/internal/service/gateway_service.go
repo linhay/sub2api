@@ -1079,6 +1079,9 @@ func (s *GatewayService) BindStickySession(ctx context.Context, groupID *int64, 
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return nil
+	}
 	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL)
 }
 
@@ -1090,6 +1093,9 @@ func (s *GatewayService) BindStickySession(ctx context.Context, groupID *int64, 
 // compare capability fall back to the unconditional write.
 func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, groupID *int64, sessionHash string, accountID int64, replaceableAccountIDs []int64) error {
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
+		return nil
+	}
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
 		return nil
 	}
 	if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
@@ -1118,6 +1124,9 @@ func (s *GatewayService) bindGatewayStickySessionDuringSelection(ctx context.Con
 // account rate recovers.
 func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Context, groupID *int64, sessionHash string, accountID int64) error {
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
+		return nil
+	}
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
 		return nil
 	}
 	if !gatewayProfitControlGateActive(ctx) {

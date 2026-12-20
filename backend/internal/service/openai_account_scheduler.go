@@ -2236,6 +2236,9 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
 		return selection, decision, err
 	}
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		return selection, decision, err
+	}
 	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
 		return selection, decision, err
 	}
@@ -2409,6 +2412,21 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	previousResponseCanMove bool,
 	useUpstreamTokenCost bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	if _, pinned := PinnedAccountIDFromContext(ctx); pinned {
+		decision := OpenAIAccountScheduleDecision{
+			Layer:          openAIAccountScheduleLayerPinnedAccount,
+			CandidateCount: 1,
+		}
+		selection, err := s.selectPinnedAccountWithSlot(ctx, groupID, excludedIDs)
+		if err != nil {
+			return nil, decision, err
+		}
+		if selection != nil && selection.Account != nil {
+			decision.SelectedAccountID = selection.Account.ID
+			decision.SelectedAccountType = selection.Account.Type
+		}
+		return selection, decision, nil
+	}
 	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
 	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, groupID)
 	ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)

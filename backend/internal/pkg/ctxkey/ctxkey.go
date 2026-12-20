@@ -90,4 +90,8 @@ const (
 
 	// ClaudeCodeVersion stores the extracted Claude Code version from User-Agent (e.g. "2.1.22")
 	ClaudeCodeVersion Key = "ctx_claude_code_version"
+
+	// PinnedAccountID 管理员通过 X-Sub2API-Account-ID 请求头指定的直通目标账号 ID。
+	// 设置后调度器严格直连该账号，不回退到其他账号且不写入粘性会话缓存。
+	PinnedAccountID Key = "ctx_pinned_account_id"
 )

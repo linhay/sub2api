@@ -136,6 +136,12 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 403, "API Key 所属专属分组不再允许当前用户使用")
 			return
 		}
+		if pinnedAccountID, pinStatus, _, pinMsg, pinOK := parsePinnedAccountHeader(c, apiKey); !pinOK {
+			abortWithGoogleError(c, pinStatus, pinMsg)
+			return
+		} else if pinnedAccountID > 0 {
+			c.Request = c.Request.WithContext(service.WithPinnedAccountID(c.Request.Context(), pinnedAccountID))
+		}
 
 		// 简易模式：跳过余额和订阅检查
 		if cfg.RunMode == config.RunModeSimple {

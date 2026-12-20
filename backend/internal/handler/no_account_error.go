@@ -126,6 +126,14 @@ func classifyNoAccountError(
 		return fallback
 	}
 
+	if pinnedID, pinned := service.PinnedAccountIDFromContext(ctx); pinned {
+		return noAccountErrorClassification{
+			Status:  http.StatusServiceUnavailable,
+			ErrType: "api_error",
+			Message: fmt.Sprintf("Pinned account %d is unavailable", pinnedID),
+		}
+	}
+
 	result := diag.DiagnoseModelAvailabilityForPlatform(ctx, apiKey.GroupID, routingModel, platform)
 	if result.HasAccountsInPool && !result.HasModelSupport {
 		message := fmt.Sprintf("Model %q is not supported by any configured account in this group", displayModel)

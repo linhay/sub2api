@@ -654,7 +654,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	currentSubscription := subscription
 	var fallbackGroupID *int64
 	if apiKey.Group != nil {
-		fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
+		if _, pinned := service.PinnedAccountIDFromContext(c.Request.Context()); !pinned {
+			fallbackGroupID = apiKey.Group.FallbackGroupIDOnInvalidRequest
+		}
 	}
 	fallbackUsed := false
 
