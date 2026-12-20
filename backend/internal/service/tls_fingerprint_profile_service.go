@@ -178,6 +178,12 @@ func (s *TLSFingerprintProfileService) ResolveTLSProfile(account *Account) *tlsf
 	if account == nil || !account.IsTLSFingerprintEnabled() {
 		return nil
 	}
+	// SP-1114 (R1-5): Codex OAuth accounts must never inherit the built-in
+	// Claude Code Node.js 24 + HTTP/1.1 TLS fingerprint; keep standard Go TLS
+	// with ForceAttemptHTTP2 / ALPN h2,http/1.1.
+	if account.IsOpenAIOAuthLike() {
+		return nil
+	}
 	id := account.GetTLSFingerprintProfileID()
 	if id > 0 {
 		if p := s.GetProfileByID(id); p != nil {

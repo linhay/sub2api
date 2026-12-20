@@ -337,7 +337,12 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		applyCodexAccountIdentityClientMetadataMapForOS(reqBody, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket)
 		applyCodexClientMetadataForOS(reqBody, account, osBucket)
 		applyCodexFallbackClientMetadataMapForOS(c, account, reqBody, promptCacheKey, osBucket)
-		responsesBody, err = json.Marshal(reqBody)
+		if cm, ok := reqBody["client_metadata"].(map[string]any); ok {
+			if sid, ok := cm["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
+				reqBody["prompt_cache_key"] = strings.TrimSpace(sid)
+			}
+		}
+		responsesBody, err = marshalJSONNoEscapeHTML(reqBody)
 		if err != nil {
 			return nil, fmt.Errorf("remarshal after codex transform: %w", err)
 		}

@@ -30,6 +30,8 @@ type codexFallbackTurnMetadata struct {
 	sessionID           string
 	threadID            string
 	windowID            string
+	contextWindowID     string
+	resolvedTurnJSON    string
 }
 
 func normalizeCodexOSBucket(bucket string) string {
@@ -202,6 +204,9 @@ func ensureStagedCodexFallbackTurnMetadataForOS(c *gin.Context, account *Account
 	if rawSession == "" {
 		rawSession = strings.TrimSpace(fallbackSession)
 	}
+	if rawSession == "" {
+		rawSession = newCodexFallbackTurnID()
+	}
 	if rawThread == "" {
 		rawThread = rawSession
 	}
@@ -225,9 +230,72 @@ func ensureStagedCodexFallbackTurnMetadataForOS(c *gin.Context, account *Account
 		sessionID:           sessionID,
 		threadID:            threadID,
 		windowID:            windowID,
+		contextWindowID:     newCodexFallbackTurnID(),
 	}
 	stageCodexFallbackTurnMetadata(c, meta)
 	return meta
+}
+
+func extractTurnIDFromTurnMetadataJSON(rawJSON string) string {
+	rawJSON = strings.TrimSpace(rawJSON)
+	if rawJSON == "" {
+		return ""
+	}
+	return strings.TrimSpace(gjson.Get(rawJSON, "turn_id").String())
+}
+
+func syncExistingTurnMetadataFields(rawJSON, installID, sessionID, threadID, windowID, contextWindowID string) (string, bool) {
+	rawJSON = strings.TrimSpace(rawJSON)
+	if rawJSON == "" {
+		return rawJSON, false
+	}
+	metadata := map[string]any{}
+	if err := json.Unmarshal([]byte(rawJSON), &metadata); err != nil || metadata == nil {
+		return rawJSON, false
+	}
+	changed := false
+	if installID = strings.TrimSpace(installID); installID != "" {
+		if existing, ok := metadata["installation_id"].(string); !ok || strings.TrimSpace(existing) != installID {
+			metadata["installation_id"] = installID
+			changed = true
+		}
+	}
+	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
+		if existing, _ := metadata["session_id"].(string); strings.TrimSpace(existing) == "" {
+			metadata["session_id"] = sessionID
+			changed = true
+		}
+	}
+	if threadID = strings.TrimSpace(threadID); threadID != "" {
+		if existing, _ := metadata["thread_id"].(string); strings.TrimSpace(existing) == "" {
+			metadata["thread_id"] = threadID
+			changed = true
+		}
+	}
+	if windowID = strings.TrimSpace(windowID); windowID != "" {
+		if existing, _ := metadata["window_id"].(string); strings.TrimSpace(existing) == "" {
+			metadata["window_id"] = windowID
+			changed = true
+		}
+	}
+	if _, exists := metadata["window_number"]; !exists {
+		metadata["window_number"] = 0
+		changed = true
+	}
+	if contextWindowID = strings.TrimSpace(contextWindowID); contextWindowID != "" {
+		if existing, _ := metadata["context_window_id"].(string); strings.TrimSpace(existing) == "" {
+			metadata["context_window_id"] = contextWindowID
+			changed = true
+		}
+	}
+	if !changed {
+		return rawJSON, false
+	}
+	rebuilt, err := marshalCodexTurnMetadata(metadata)
+	if err != nil {
+		return rawJSON, false
+	}
+	return string(rebuilt), true
 }
 
 func rewriteExistingTurnMetadataInstallationID(rawJSON, installID string) (string, bool) {
@@ -252,7 +320,7 @@ func rewriteExistingTurnMetadataInstallationID(rawJSON, installID string) (strin
 	return string(rebuilt), true
 }
 
-func buildMinimalCodexTurnMetadataJSON(turnID string, startedAtMs int64, installID, sessionID, threadID, windowID string) (string, bool) {
+func buildMinimalCodexTurnMetadataJSON(turnID string, startedAtMs int64, installID, sessionID, threadID, windowID, contextWindowID string) (string, bool) {
 	turnID = strings.TrimSpace(turnID)
 	if turnID == "" {
 		turnID = newCodexFallbackTurnID()
@@ -260,9 +328,15 @@ func buildMinimalCodexTurnMetadataJSON(turnID string, startedAtMs int64, install
 	if startedAtMs <= 0 {
 		startedAtMs = time.Now().UnixMilli()
 	}
+	contextWindowID = strings.TrimSpace(contextWindowID)
+	if contextWindowID == "" {
+		contextWindowID = newCodexFallbackTurnID()
+	}
 	payload := map[string]any{
 		"turn_id":                 turnID,
 		"turn_started_at_unix_ms": startedAtMs,
+		"window_number":           0,
+		"context_window_id":       contextWindowID,
 	}
 	if v := strings.TrimSpace(installID); v != "" {
 		payload["installation_id"] = v
@@ -337,31 +411,94 @@ func applyCodexFallbackClientMetadataMapForOS(c *gin.Context, account *Account, 
 			changed = true
 		}
 	}
-	if v, _ := cm["x-codex-window-id"].(string); strings.TrimSpace(v) == "" && meta.windowID != "" {
-		cm["x-codex-window-id"] = meta.windowID
+	sessionID, _ := cm["session_id"].(string)
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" && meta.sessionID != "" {
+		cm["session_id"] = meta.sessionID
+		sessionID = meta.sessionID
 		changed = true
 	}
-	if v, _ := cm[openAIWSTurnMetadataHeader].(string); strings.TrimSpace(v) == "" {
+	threadID, _ := cm["thread_id"].(string)
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		if sessionID != "" {
+			threadID = sessionID
+		} else {
+			threadID = meta.threadID
+		}
+		if threadID != "" {
+			cm["thread_id"] = threadID
+			changed = true
+		}
+	}
+	windowID, _ := cm["x-codex-window-id"].(string)
+	windowID = strings.TrimSpace(windowID)
+	if windowID == "" {
+		if threadID != "" {
+			windowID = threadID + ":0"
+		} else {
+			windowID = meta.windowID
+		}
+		if windowID != "" {
+			cm["x-codex-window-id"] = windowID
+			changed = true
+		}
+	}
+
+	installID, _ := cm["x-codex-installation-id"].(string)
+	installID = strings.TrimSpace(installID)
+	if installID == "" {
+		installID = meta.installationID
+	}
+
+	existingTurnJSON, _ := cm[openAIWSTurnMetadataHeader].(string)
+	existingTurnJSON = strings.TrimSpace(existingTurnJSON)
+	turnID, _ := cm["turn_id"].(string)
+	turnID = strings.TrimSpace(turnID)
+	if embeddedTurnID := extractTurnIDFromTurnMetadataJSON(existingTurnJSON); embeddedTurnID != "" {
+		turnID = embeddedTurnID
+	}
+	if turnID == "" {
+		turnID = meta.turnID
+	}
+	if v, _ := cm["turn_id"].(string); strings.TrimSpace(v) != turnID && turnID != "" {
+		cm["turn_id"] = turnID
+		changed = true
+	}
+	meta.turnID = turnID
+	if sessionID != "" {
+		meta.sessionID = sessionID
+	}
+	if threadID != "" {
+		meta.threadID = threadID
+	}
+	if windowID != "" {
+		meta.windowID = windowID
+	}
+
+	if existingTurnJSON == "" {
 		if !clientHasInboundTurnMetadataHeader(c) {
-			installID, _ := cm["x-codex-installation-id"].(string)
-			if strings.TrimSpace(installID) == "" {
-				installID = meta.installationID
-			}
-			windowID, _ := cm["x-codex-window-id"].(string)
-			if strings.TrimSpace(windowID) == "" {
-				windowID = meta.windowID
-			}
-			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(meta.turnID, meta.turnStartedAtUnixMs, installID, meta.sessionID, meta.threadID, windowID); ok {
+			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(turnID, meta.turnStartedAtUnixMs, installID, sessionID, threadID, windowID, meta.contextWindowID); ok {
 				cm[openAIWSTurnMetadataHeader] = turnJSON
+				meta.resolvedTurnJSON = turnJSON
 				changed = true
 			}
 		}
-	} else if updatedTurn, ok := rewriteExistingTurnMetadataInstallationID(v, meta.installationID); ok {
-		cm[openAIWSTurnMetadataHeader] = updatedTurn
-		changed = true
+	} else {
+		finalTurnJSON := existingTurnJSON
+		if updatedTurn, ok := syncExistingTurnMetadataFields(existingTurnJSON, installID, sessionID, threadID, windowID, meta.contextWindowID); ok {
+			cm[openAIWSTurnMetadataHeader] = updatedTurn
+			finalTurnJSON = updatedTurn
+			changed = true
+		}
+		meta.resolvedTurnJSON = finalTurnJSON
 	}
 	if changed {
 		reqBody["client_metadata"] = cm
+	}
+	if existingPCK, _ := reqBody["prompt_cache_key"].(string); strings.TrimSpace(existingPCK) == "" && sessionID != "" {
+		reqBody["prompt_cache_key"] = sessionID
+		changed = true
 	}
 	return changed
 }
@@ -403,31 +540,107 @@ func applyCodexFallbackClientMetadataRawForOS(c *gin.Context, account *Account, 
 		changed = true
 	}
 
-	existingWindow := strings.TrimSpace(gjson.GetBytes(next, "client_metadata.x-codex-window-id").String())
-	if existingWindow == "" && meta.windowID != "" {
-		updated, err := sjson.SetBytes(next, "client_metadata.x-codex-window-id", meta.windowID)
+	existingSession := strings.TrimSpace(gjson.GetBytes(next, "client_metadata.session_id").String())
+	if existingSession == "" && meta.sessionID != "" {
+		updated, err := sjson.SetBytes(next, "client_metadata.session_id", meta.sessionID)
 		if err != nil {
 			return body, false, err
 		}
 		next = updated
-		existingWindow = meta.windowID
+		existingSession = meta.sessionID
 		changed = true
 	}
 
+	existingThread := strings.TrimSpace(gjson.GetBytes(next, "client_metadata.thread_id").String())
+	if existingThread == "" {
+		fallbackThread := existingSession
+		if fallbackThread == "" {
+			fallbackThread = meta.threadID
+		}
+		if fallbackThread != "" {
+			updated, err := sjson.SetBytes(next, "client_metadata.thread_id", fallbackThread)
+			if err != nil {
+				return body, false, err
+			}
+			next = updated
+			existingThread = fallbackThread
+			changed = true
+		}
+	}
+
+	existingWindow := strings.TrimSpace(gjson.GetBytes(next, "client_metadata.x-codex-window-id").String())
+	if existingWindow == "" {
+		fallbackWindow := meta.windowID
+		if fallbackWindow == "" && existingThread != "" {
+			fallbackWindow = existingThread + ":0"
+		}
+		if fallbackWindow != "" {
+			updated, err := sjson.SetBytes(next, "client_metadata.x-codex-window-id", fallbackWindow)
+			if err != nil {
+				return body, false, err
+			}
+			next = updated
+			existingWindow = fallbackWindow
+			changed = true
+		}
+	}
+
 	existingTurn := strings.TrimSpace(gjson.GetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader).String())
+	existingTurnID := strings.TrimSpace(gjson.GetBytes(next, "client_metadata.turn_id").String())
+	resolvedTurnID := existingTurnID
+	if embeddedTurnID := extractTurnIDFromTurnMetadataJSON(existingTurn); embeddedTurnID != "" {
+		resolvedTurnID = embeddedTurnID
+	}
+	if resolvedTurnID == "" {
+		resolvedTurnID = meta.turnID
+	}
+	if resolvedTurnID != "" && existingTurnID != resolvedTurnID {
+		updated, err := sjson.SetBytes(next, "client_metadata.turn_id", resolvedTurnID)
+		if err != nil {
+			return body, false, err
+		}
+		next = updated
+		changed = true
+	}
+	meta.turnID = resolvedTurnID
+	if existingSession != "" {
+		meta.sessionID = existingSession
+	}
+	if existingThread != "" {
+		meta.threadID = existingThread
+	}
+	if existingWindow != "" {
+		meta.windowID = existingWindow
+	}
+
 	if existingTurn == "" {
 		if !clientHasInboundTurnMetadataHeader(c) {
-			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(meta.turnID, meta.turnStartedAtUnixMs, existingInstall, meta.sessionID, meta.threadID, existingWindow); ok {
+			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(resolvedTurnID, meta.turnStartedAtUnixMs, existingInstall, existingSession, existingThread, existingWindow, meta.contextWindowID); ok {
 				updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, turnJSON)
 				if err != nil {
 					return body, false, err
 				}
 				next = updated
+				meta.resolvedTurnJSON = turnJSON
 				changed = true
 			}
 		}
-	} else if updatedTurn, ok := rewriteExistingTurnMetadataInstallationID(existingTurn, meta.installationID); ok {
-		updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, updatedTurn)
+	} else {
+		finalTurnJSON := existingTurn
+		if updatedTurn, ok := syncExistingTurnMetadataFields(existingTurn, existingInstall, existingSession, existingThread, existingWindow, meta.contextWindowID); ok {
+			updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, updatedTurn)
+			if err != nil {
+				return body, false, err
+			}
+			next = updated
+			finalTurnJSON = updatedTurn
+			changed = true
+		}
+		meta.resolvedTurnJSON = finalTurnJSON
+	}
+
+	if existingPCK := strings.TrimSpace(gjson.GetBytes(next, "prompt_cache_key").String()); existingPCK == "" && existingSession != "" {
+		updated, err := sjson.SetBytes(next, "prompt_cache_key", existingSession)
 		if err != nil {
 			return body, false, err
 		}
@@ -462,6 +675,11 @@ func applyCodexOutboundFallbackHeadersForOS(c *gin.Context, account *Account, he
 	if installID != "" {
 		headers.Set("x-codex-installation-id", installID)
 	}
+	if strings.TrimSpace(headers.Get("session-id")) == "" {
+		if staged := stagedCodexFallbackTurnMetadata(c, account); staged != nil && staged.sessionID != "" {
+			ensureCodexOutboundSessionHeaders(headers, staged.sessionID)
+		}
+	}
 	if strings.TrimSpace(headers.Get("x-codex-window-id")) == "" {
 		if threadID := strings.TrimSpace(headers.Get("thread-id")); threadID != "" {
 			headers.Set("x-codex-window-id", threadID+":0")
@@ -469,23 +687,55 @@ func applyCodexOutboundFallbackHeadersForOS(c *gin.Context, account *Account, he
 	}
 	existingTurn := strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader))
 	if existingTurn == "" {
-		turnID := ""
-		startedAtMs := int64(0)
-		if staged := stagedCodexFallbackTurnMetadata(c, account); staged != nil {
-			turnID = staged.turnID
-			startedAtMs = staged.turnStartedAtUnixMs
+		staged := stagedCodexFallbackTurnMetadata(c, account)
+		if staged != nil && strings.TrimSpace(staged.resolvedTurnJSON) != "" {
+			reused := staged.resolvedTurnJSON
+			if updated, ok := syncExistingTurnMetadataFields(
+				reused,
+				headers.Get("x-codex-installation-id"),
+				headers.Get("session-id"),
+				headers.Get("thread-id"),
+				headers.Get("x-codex-window-id"),
+				staged.contextWindowID,
+			); ok {
+				reused = updated
+			}
+			headers.Set(openAIWSTurnMetadataHeader, reused)
+		} else {
+			turnID := ""
+			startedAtMs := int64(0)
+			contextWindowID := ""
+			if staged != nil {
+				turnID = staged.turnID
+				startedAtMs = staged.turnStartedAtUnixMs
+				contextWindowID = staged.contextWindowID
+			}
+			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(
+				turnID,
+				startedAtMs,
+				headers.Get("x-codex-installation-id"),
+				headers.Get("session-id"),
+				headers.Get("thread-id"),
+				headers.Get("x-codex-window-id"),
+				contextWindowID,
+			); ok {
+				headers.Set(openAIWSTurnMetadataHeader, turnJSON)
+			}
 		}
-		if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(
-			turnID,
-			startedAtMs,
-			headers.Get("x-codex-installation-id"),
+	} else {
+		contextWindowID := ""
+		if staged := stagedCodexFallbackTurnMetadata(c, account); staged != nil {
+			contextWindowID = staged.contextWindowID
+		}
+		if updatedTurn, ok := syncExistingTurnMetadataFields(
+			existingTurn,
+			installID,
 			headers.Get("session-id"),
 			headers.Get("thread-id"),
 			headers.Get("x-codex-window-id"),
+			contextWindowID,
 		); ok {
-			headers.Set(openAIWSTurnMetadataHeader, turnJSON)
+			headers.Set(openAIWSTurnMetadataHeader, updatedTurn)
 		}
-	} else if updatedTurn, ok := rewriteExistingTurnMetadataInstallationID(existingTurn, installID); ok {
-		headers.Set(openAIWSTurnMetadataHeader, updatedTurn)
 	}
 }

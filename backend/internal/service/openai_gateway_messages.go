@@ -282,14 +282,22 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		applyCodexAccountIdentityClientMetadataMapForOS(reqBody, codexAccountIdentitySource(c, account), apiKeyID, codexClientSessionID(c), osBucket)
 		applyCodexClientMetadataForOS(reqBody, account, osBucket)
 		applyCodexFallbackClientMetadataMapForOS(c, account, reqBody, promptCacheKey, osBucket)
-		delete(reqBody, "prompt_cache_key")
+		// SP-1114 (R1-3): Align prompt_cache_key with final client_metadata.session_id
+		// instead of dropping prompt_cache_key on /v1/messages Codex OAuth requests.
+		if cm, ok := reqBody["client_metadata"].(map[string]any); ok {
+			if sid, ok := cm["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
+				reqBody["prompt_cache_key"] = strings.TrimSpace(sid)
+			}
+		} else if strings.TrimSpace(promptCacheKey) != "" {
+			reqBody["prompt_cache_key"] = strings.TrimSpace(promptCacheKey)
+		}
 		if shouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
 			compatTurnState = s.getOpenAICompatSessionTurnState(ctx, c, account, promptCacheKey)
 		}
 		// OAuth codex transform forces stream=true upstream, so always use
 		// the streaming response handler regardless of what the client asked.
 		isStream = true
-		responsesBody, err = json.Marshal(reqBody)
+		responsesBody, err = marshalJSONNoEscapeHTML(reqBody)
 		if err != nil {
 			return nil, fmt.Errorf("remarshal after codex transform: %w", err)
 		}

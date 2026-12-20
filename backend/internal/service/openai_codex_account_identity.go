@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -127,16 +128,42 @@ func formatCodexUUIDBytes(b [16]byte) string {
 		b[10:16])
 }
 
+const (
+	codexAccountIdentityMinValidUUIDv7Ms int64 = 1577836800000 // 2020-01-01T00:00:00Z
+	codexAccountIdentityFallbackWindowMs int64 = 7 * 24 * 60 * 60 * 1000
+)
+
 func deriveStableUUIDv7(seed string) string {
+	return deriveStableUUIDv7WithOffset(seed, 0)
+}
+
+func deriveStableUUIDv7WithOffset(seed string, offsetMs int64) string {
 	sum := sha256.Sum256([]byte(seed))
+	// SP-1114 (R1-2): Never put raw sha256 bytes into UUIDv7's 48-bit Unix ms
+	// timestamp (which produces year-7200 timestamps). Anchor deterministically
+	// within the recent 7-day window so same-session values remain stable while
+	// staying indistinguishable from real Codex CLI UUIDv7 timestamps.
+	dayAnchorMs := time.Now().UTC().Truncate(24 * time.Hour).UnixMilli()
+	hashOffsetMs := int64(binary.BigEndian.Uint32(sum[:4])) % codexAccountIdentityFallbackWindowMs
+	tsMs := dayAnchorMs - hashOffsetMs - offsetMs
+	if tsMs < codexAccountIdentityMinValidUUIDv7Ms {
+		tsMs = codexAccountIdentityMinValidUUIDv7Ms
+	}
 	var b [16]byte
-	copy(b[:], sum[:16])
+	b[0] = byte(tsMs >> 40)
+	b[1] = byte(tsMs >> 32)
+	b[2] = byte(tsMs >> 24)
+	b[3] = byte(tsMs >> 16)
+	b[4] = byte(tsMs >> 8)
+	b[5] = byte(tsMs)
+	copy(b[6:], sum[6:16])
 	b[6] = (b[6] & 0x0f) | 0x70 // version 7
 	b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
 	return formatCodexUUIDBytes(b)
 }
 
 func deriveAccountScopedUUIDv7(namespace, seed, raw string) string {
+	offsetMs := codexAccountIdentityTimestampOffsetMs(namespace)
 	if parsed, err := uuid.Parse(raw); err == nil && parsed.Version() == 7 {
 		tsMs := int64(parsed[0])<<40 |
 			int64(parsed[1])<<32 |
@@ -144,24 +171,27 @@ func deriveAccountScopedUUIDv7(namespace, seed, raw string) string {
 			int64(parsed[3])<<16 |
 			int64(parsed[4])<<8 |
 			int64(parsed[5])
-		shiftedMs := tsMs - codexAccountIdentityTimestampOffsetMs(namespace)
-		if shiftedMs < 0 {
-			shiftedMs = 0
+		maxValidMs := time.Now().UTC().Add(24 * time.Hour).UnixMilli()
+		if tsMs >= codexAccountIdentityMinValidUUIDv7Ms && tsMs <= maxValidMs {
+			shiftedMs := tsMs - offsetMs
+			if shiftedMs < codexAccountIdentityMinValidUUIDv7Ms {
+				shiftedMs = codexAccountIdentityMinValidUUIDv7Ms
+			}
+			sum := sha256.Sum256([]byte(seed))
+			var b [16]byte
+			b[0] = byte(shiftedMs >> 40)
+			b[1] = byte(shiftedMs >> 32)
+			b[2] = byte(shiftedMs >> 24)
+			b[3] = byte(shiftedMs >> 16)
+			b[4] = byte(shiftedMs >> 8)
+			b[5] = byte(shiftedMs)
+			copy(b[6:], sum[:10])
+			b[6] = (b[6] & 0x0f) | 0x70 // version 7
+			b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
+			return formatCodexUUIDBytes(b)
 		}
-		sum := sha256.Sum256([]byte(seed))
-		var b [16]byte
-		b[0] = byte(shiftedMs >> 40)
-		b[1] = byte(shiftedMs >> 32)
-		b[2] = byte(shiftedMs >> 24)
-		b[3] = byte(shiftedMs >> 16)
-		b[4] = byte(shiftedMs >> 8)
-		b[5] = byte(shiftedMs)
-		copy(b[6:], sum[:10])
-		b[6] = (b[6] & 0x0f) | 0x70 // version 7
-		b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
-		return formatCodexUUIDBytes(b)
 	}
-	return deriveStableUUIDv7(seed)
+	return deriveStableUUIDv7WithOffset(seed, offsetMs)
 }
 
 func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw string) string {
@@ -248,6 +278,7 @@ var codexAccountIdentityFields = []struct {
 	{name: "root_turn_id", kind: "turn"},
 	{name: "window_id", kind: "window"},
 	{name: "x-codex-window-id", kind: "window"},
+	{name: "context_window_id", kind: "context_window"},
 }
 
 func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64) bool {

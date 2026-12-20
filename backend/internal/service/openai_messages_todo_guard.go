@@ -1,11 +1,24 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 )
+
+// marshalJSONNoEscapeHTML serializes JSON without HTML-escaping `<`, `>`, `&`
+// so outbound Codex payloads match Rust serde_json (no \u003c/\u003e artifacts).
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
 
 const (
 	openAICompatClaudeCodeTodoGuardMarker = "<sub2api-claude-code-todo-guard>"
@@ -25,7 +38,7 @@ func appendOpenAICompatClaudeCodeTodoGuard(req *apicompat.ResponsesRequest) bool
 		return false
 	}
 
-	content, err := json.Marshal([]apicompat.ResponsesContentPart{{
+	content, err := marshalJSONNoEscapeHTML([]apicompat.ResponsesContentPart{{
 		Type: "input_text",
 		Text: openAICompatClaudeCodeTodoGuardText,
 	}})
@@ -48,7 +61,7 @@ func appendOpenAICompatClaudeCodeTodoGuard(req *apicompat.ResponsesRequest) bool
 	copy(items[insertAt+1:], items[insertAt:])
 	items[insertAt] = guard
 
-	input, err := json.Marshal(items)
+	input, err := marshalJSONNoEscapeHTML(items)
 	if err != nil {
 		return false
 	}
