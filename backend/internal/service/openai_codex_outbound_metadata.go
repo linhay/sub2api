@@ -170,14 +170,6 @@ func stagedCodexFallbackTurnMetadata(c *gin.Context, account *Account) *codexFal
 	return meta
 }
 
-func ensureStagedCodexFallbackTurnMetadata(c *gin.Context, account *Account, apiKeyID int64, fallbackSession string) *codexFallbackTurnMetadata {
-	var clientHeaders http.Header
-	if c != nil && c.Request != nil {
-		clientHeaders = c.Request.Header
-	}
-	return ensureStagedCodexFallbackTurnMetadataForOS(c, account, apiKeyID, fallbackSession, resolveCodexOSBucket(clientHeaders, account, false))
-}
-
 func ensureStagedCodexFallbackTurnMetadataForOS(c *gin.Context, account *Account, apiKeyID int64, fallbackSession, osBucket string) *codexFallbackTurnMetadata {
 	if account == nil || !account.UsesOpenAICodexProtocol() {
 		return nil
@@ -291,28 +283,6 @@ func syncExistingTurnMetadataFields(rawJSON, installID, sessionID, threadID, win
 	if !changed {
 		return rawJSON, false
 	}
-	rebuilt, err := marshalCodexTurnMetadata(metadata)
-	if err != nil {
-		return rawJSON, false
-	}
-	return string(rebuilt), true
-}
-
-func rewriteExistingTurnMetadataInstallationID(rawJSON, installID string) (string, bool) {
-	rawJSON = strings.TrimSpace(rawJSON)
-	installID = strings.TrimSpace(installID)
-	if rawJSON == "" || installID == "" {
-		return rawJSON, false
-	}
-	metadata := map[string]any{}
-	if err := json.Unmarshal([]byte(rawJSON), &metadata); err != nil || metadata == nil {
-		return rawJSON, false
-	}
-	existing, ok := metadata["installation_id"].(string)
-	if !ok || strings.TrimSpace(existing) == "" || existing == installID {
-		return rawJSON, false
-	}
-	metadata["installation_id"] = installID
 	rebuilt, err := marshalCodexTurnMetadata(metadata)
 	if err != nil {
 		return rawJSON, false

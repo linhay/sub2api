@@ -281,10 +281,6 @@ var codexAccountIdentityFields = []struct {
 	{name: "context_window_id", kind: "context_window"},
 }
 
-func applyCodexAccountIdentityFields(values map[string]any, account *Account, apiKeyID int64) bool {
-	return applyCodexAccountIdentityFieldsForOS(values, account, apiKeyID, codexAccountPrimaryOSBucket(account))
-}
-
 func applyCodexAccountIdentityFieldsForOS(values map[string]any, account *Account, apiKeyID int64, osBucket string) bool {
 	if values == nil || codexAccountIdentityNamespace(account) == "" {
 		return false
@@ -302,10 +298,6 @@ func applyCodexAccountIdentityFieldsForOS(values map[string]any, account *Accoun
 		}
 	}
 	return changed
-}
-
-func applyCodexAccountIdentityEmbeddedMetadata(values map[string]any, account *Account, apiKeyID int64) bool {
-	return applyCodexAccountIdentityEmbeddedMetadataForOS(values, account, apiKeyID, codexAccountPrimaryOSBucket(account))
 }
 
 func applyCodexAccountIdentityEmbeddedMetadataForOS(values map[string]any, account *Account, apiKeyID int64, osBucket string) bool {
