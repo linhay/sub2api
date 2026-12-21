@@ -1881,7 +1881,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		return nil, err
 	}
 	upstreamCtx = withOpenAIImagesSelfBuiltRequest(upstreamCtx)
-	upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, responsesBody, token, true, parsed.StickySessionSeed(), false)
+	// StickySessionSeed 包含用户原始 prompt，不能直接作为 HTTP 会话头回退值，
+	// 先做确定性哈希后再传入 buildUpstreamRequest，避免控制字符触发 net/http 报错或泄漏原文。
+	sessionSeed := HashUsageRequestPayload([]byte(parsed.StickySessionSeed()))
+	upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, responsesBody, token, true, sessionSeed, false)
 	if err != nil {
 		return nil, err
 	}

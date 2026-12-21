@@ -598,3 +598,37 @@ func TestCodexOutboundPR2InstallationV4WindowSuffixAndTurnStartedAt(t *testing.T
 	require.Equal(t, wantThread+":0", gjson.Get(meta, "window_id").String())
 	require.Equal(t, installOut, gjson.Get(meta, "installation_id").String())
 }
+
+func TestCodexWindowIDSuffixSanitizationAndFallbackControlChars(t *testing.T) {
+	acc := &Account{ID: 703, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "chatgpt-window-sanitize"}}
+	rawThread := makeTestUUIDv7(t, 1775000200000, 0x55)
+
+	// Free-text seed containing a colon before a newline and trailing ":0" must split at the last colon
+	// and never leak prompt text or control characters into X-Codex-Window-Id.
+	seedWithColonAndNewline := "openai-images|/v1/images/edits|gpt-image-2||Requirements:\n1. keep face"
+	wantSeedThread := scopeCodexAccountIdentityValue(acc, 0, "session", seedWithColonAndNewline)
+	scopedWin := scopeCodexAccountIdentityValue(acc, 0, "window", seedWithColonAndNewline+":0")
+	require.Equal(t, wantSeedThread+":0", scopedWin)
+	require.True(t, isSafeCodexHeaderValue(scopedWin))
+
+	// Non-numeric colon suffix on non-UUID input must not be preserved verbatim.
+	scopedFreeText := scopeCodexAccountIdentityValue(acc, 0, "window", "style: cyberpunk\nmore")
+	_ = extractUUIDv7TimestampMs(t, scopedFreeText)
+	require.NotContains(t, scopedFreeText, "cyberpunk")
+	require.True(t, isSafeCodexHeaderValue(scopedFreeText))
+
+	// UUID prefix with unsafe control-character suffix must not preserve the unsafe suffix.
+	scopedUnsafeUUIDSuffix := scopeCodexAccountIdentityValue(acc, 0, "window", rawThread+":\nbad")
+	_ = extractUUIDv7TimestampMs(t, scopedUnsafeUUIDSuffix)
+	require.True(t, isSafeCodexHeaderValue(scopedUnsafeUUIDSuffix))
+
+	// Fallback session headers with control characters must be sanitized even before namespace scoping.
+	headers := http.Header{}
+	ensureCodexOutboundSessionHeaders(headers, "seed: with\nnewline\rvalue")
+	for _, headerName := range []string{"session-id", "thread-id", "x-client-request-id", "x-codex-window-id"} {
+		value := headers.Get(headerName)
+		require.NotEmpty(t, value, headerName)
+		require.True(t, isSafeCodexHeaderValue(value), "%s=%q", headerName, value)
+	}
+	require.Equal(t, headers.Get("thread-id")+":0", headers.Get("x-codex-window-id"))
+}

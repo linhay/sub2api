@@ -259,3 +259,61 @@ func TestCodexDirectImagesAccountTestAndWhitelist(t *testing.T) {
 		require.NotEqual(t, "gpt-image-2.5-sunburst", model.ID)
 	}
 }
+
+func TestCodexDirectImagesEditsMultilinePromptWithColonProducesValidWindowIDHeader(t *testing.T) {
+	prompt := "把文字改成: xxx\n保持其余不变\r\nStyle: anime"
+	body := []byte(fmt.Sprintf(
+		`{"model":"gpt-image-2","prompt":%q,"images":[{"image_url":"data:image/png;base64,AA=="}]}`,
+		prompt,
+	))
+
+	for _, tc := range []struct {
+		name             string
+		chatgptAccountID string
+	}{
+		{name: "with_namespace", chatgptAccountID: "test-account"},
+		{name: "without_namespace", chatgptAccountID: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newOpenAIImagesTestContext(t, body)
+			c.Request.URL.Path = "/v1/images/edits"
+			upstream := &httpUpstreamRecorder{resp: openAIImagesJSONResponse()}
+			svc := newOpenAIImagesTestService(upstream)
+			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			require.NoError(t, err)
+
+			account := &Account{
+				ID:       35,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeOAuth,
+				Credentials: map[string]any{
+					"access_token": "test-token",
+				},
+			}
+			if tc.chatgptAccountID != "" {
+				account.Credentials["chatgpt_account_id"] = tc.chatgptAccountID
+			}
+
+			result, err := svc.ForwardImages(context.Background(), c, account, body, parsed, "")
+			require.NoError(t, err)
+			require.Equal(t, 1, result.ImageCount)
+			require.NotNil(t, upstream.lastReq)
+			require.Equal(t, "/backend-api/codex/images/edits", upstream.lastReq.URL.Path)
+
+			for _, headerName := range []string{"Session-Id", "Thread-Id", "X-Client-Request-Id", "X-Codex-Window-Id"} {
+				value := upstream.lastReq.Header.Get(headerName)
+				require.NotEmpty(t, value, headerName)
+				require.True(t, isSafeCodexHeaderValue(value), "%s must be a valid HTTP header value: %q", headerName, value)
+				require.NotContains(t, value, "把文字改成", "%s must not leak raw prompt", headerName)
+				require.NotContains(t, value, "Style: anime", "%s must not leak raw prompt", headerName)
+			}
+
+			threadID := upstream.lastReq.Header.Get("Thread-Id")
+			windowID := upstream.lastReq.Header.Get("X-Codex-Window-Id")
+			require.Equal(t, upstream.lastReq.Header.Get("Session-Id"), threadID)
+			require.Equal(t, threadID+":0", windowID)
+			turnMeta := upstream.lastReq.Header.Get("X-Codex-Turn-Metadata")
+			require.Equal(t, windowID, gjson.Get(turnMeta, "window_id").String())
+		})
+	}
+}

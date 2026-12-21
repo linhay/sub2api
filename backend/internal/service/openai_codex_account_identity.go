@@ -198,6 +198,43 @@ func scopeCodexAccountIdentityValue(account *Account, apiKeyID int64, kind, raw 
 	return scopeCodexAccountIdentityValueForOS(account, apiKeyID, kind, raw, codexAccountPrimaryOSBucket(account))
 }
 
+func isSafeCodexHeaderValue(v string) bool {
+	if v == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		b := v[i]
+		if (b < 0x20 && b != '\t') || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidCodexWindowNumberSuffix(suffix string) bool {
+	if len(suffix) < 2 || suffix[0] != ':' {
+		return false
+	}
+	for i := 1; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeCodexOutboundSessionFallback(fallback string) string {
+	fallback = strings.TrimSpace(fallback)
+	if fallback == "" {
+		return ""
+	}
+	if isSafeCodexHeaderValue(fallback) {
+		return fallback
+	}
+	sum := sha256.Sum256([]byte(fallback))
+	return fmt.Sprintf("%x", sum[:16])
+}
+
 func scopeCodexAccountIdentityValueForOS(account *Account, apiKeyID int64, kind, raw, osBucket string) string {
 	raw = strings.TrimSpace(raw)
 	namespace := codexAccountIdentityNamespace(account)
@@ -213,11 +250,11 @@ func scopeCodexAccountIdentityValueForOS(account *Account, apiKeyID int64, kind,
 	}
 	if kind == "window" {
 		if len(raw) > 36 {
-			if _, err := uuid.Parse(raw[:36]); err == nil {
+			if _, err := uuid.Parse(raw[:36]); err == nil && isSafeCodexHeaderValue(raw[36:]) {
 				return scopeCodexAccountIdentityValueForOS(account, apiKeyID, "session", raw[:36], osBucket) + raw[36:]
 			}
 		}
-		if idx := strings.IndexByte(raw, ':'); idx > 0 {
+		if idx := strings.LastIndexByte(raw, ':'); idx > 0 && isValidCodexWindowNumberSuffix(raw[idx:]) {
 			return scopeCodexAccountIdentityValueForOS(account, apiKeyID, "session", raw[:idx], osBucket) + raw[idx:]
 		}
 	}
@@ -241,7 +278,7 @@ func ensureCodexOutboundSessionHeaders(headers http.Header, fallbackSessionID st
 	}
 	sessionID := strings.TrimSpace(headers.Get("session-id"))
 	if sessionID == "" {
-		if fallback := strings.TrimSpace(fallbackSessionID); fallback != "" {
+		if fallback := sanitizeCodexOutboundSessionFallback(fallbackSessionID); fallback != "" {
 			headers.Set("session-id", fallback)
 			sessionID = fallback
 		}
