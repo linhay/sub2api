@@ -163,6 +163,25 @@ func TestBuildCyberSessionBlockedOpsEntry(t *testing.T) {
 	require.Equal(t, "session_block_key=abc123", entryWithKey.ErrorBody)
 }
 
+func TestCyberOpsEntriesCarryThreeStageUAs(t *testing.T) {
+	meta := cyberPolicyOpsErrorMeta{
+		RequestID: "req-9", Model: "gpt-5", RequestPath: "/openai/v1/responses",
+		UserAgent:         "received-ua",
+		ClientUserAgent:   "deepseek-harness",
+		GatewayUserAgent:  "Codex Desktop",
+		UpstreamUserAgent: "codex_cli_rs/0.179.0 (Ubuntu 24.04.2; x86_64) xterm-256color",
+	}
+	blocked := buildCyberSessionBlockedOpsEntry(meta)
+	require.Equal(t, meta.ClientUserAgent, blocked.ClientUserAgent)
+	require.Equal(t, meta.GatewayUserAgent, blocked.GatewayUserAgent)
+	require.Equal(t, meta.UpstreamUserAgent, blocked.UpstreamUserAgent)
+
+	policy := buildCyberPolicyOpsErrorEntry(meta, &service.CyberPolicyMark{Message: "blocked", UpstreamStatus: http.StatusOK})
+	require.Equal(t, meta.ClientUserAgent, policy.ClientUserAgent)
+	require.Equal(t, meta.GatewayUserAgent, policy.GatewayUserAgent)
+	require.Equal(t, meta.UpstreamUserAgent, policy.UpstreamUserAgent)
+}
+
 // TestRejectIfCyberSessionBlocked_FailOpen verifies fail-open paths: nil handler
 // services, no explicit session signal, and (implicitly) disabled switch all
 // pass the request through.

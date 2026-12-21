@@ -56,6 +56,20 @@ func consumeGatewayUA(c *gin.Context, now int64) {
 	c.Set(opsUAKey, gatewayUAs{normalizeOpsPersistentUserAgent(string(raw)), normalizeOpsPersistentUserAgent(forwarded)})
 }
 
+// snapshotOpsUAs captures the three UA stages while the gin context is still
+// alive, for dedicated error builders that queue entries asynchronously.
+func snapshotOpsUAs(c *gin.Context) (client, gateway, upstream string) {
+	if c == nil {
+		return "", "", ""
+	}
+	if value, ok := c.Get(opsUAKey); ok {
+		if ua, ok := value.(gatewayUAs); ok {
+			client, gateway = ua.client, ua.forwarded
+		}
+	}
+	return client, gateway, service.OpsLastUpstreamUserAgent(c)
+}
+
 func applyOpsUAs(c *gin.Context, entry *service.OpsInsertErrorLogInput, allowCurrent bool) {
 	if value, ok := c.Get(opsUAKey); ok {
 		if ua, ok := value.(gatewayUAs); ok {

@@ -45,3 +45,16 @@ func TestOpsGatewayUA(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshotOpsUAsCapturesGatewayStages(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set(opsUAKey, gatewayUAs{client: "deepseek-harness", forwarded: "Codex Desktop"})
+	client, gateway, upstream := snapshotOpsUAs(c)
+	if client != "deepseek-harness" || gateway != "Codex Desktop" || upstream != "" {
+		t.Fatalf("unexpected snapshot: client=%q gateway=%q upstream=%q", client, gateway, upstream)
+	}
+	client, gateway, upstream = snapshotOpsUAs(nil)
+	if client != "" || gateway != "" || upstream != "" {
+		t.Fatalf("nil context must snapshot empty UAs: %q %q %q", client, gateway, upstream)
+	}
+}

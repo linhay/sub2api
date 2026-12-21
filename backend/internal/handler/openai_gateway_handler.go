@@ -4894,22 +4894,25 @@ const cyberPolicyRecordedKey = "ops_cyber_recorded"
 // cyberPolicyOpsErrorMeta carries request-scoped fields captured outside the
 // async goroutine for building the cyber ops_error_logs entry.
 type cyberPolicyOpsErrorMeta struct {
-	RequestID       string
-	ClientRequestID string
-	Platform        string
-	Model           string
-	RequestPath     string
-	Stream          bool
-	InboundEndpoint string
-	UserAgent       string
-	APIKeyPrefix    string
-	UserID          int64
-	APIKeyID        int64
-	AccountID       int64
-	GroupID         *int64
-	ClientIP        string
-	CreatedAt       time.Time
-	SessionBlockKey string
+	RequestID         string
+	ClientRequestID   string
+	Platform          string
+	Model             string
+	RequestPath       string
+	Stream            bool
+	InboundEndpoint   string
+	UserAgent         string
+	ClientUserAgent   string
+	GatewayUserAgent  string
+	UpstreamUserAgent string
+	APIKeyPrefix      string
+	UserID            int64
+	APIKeyID          int64
+	AccountID         int64
+	GroupID           *int64
+	ClientIP          string
+	CreatedAt         time.Time
+	SessionBlockKey   string
 }
 
 // buildCyberPolicyOpsErrorEntry builds the ops_error_logs entry for an upstream
@@ -4927,6 +4930,9 @@ func buildCyberPolicyOpsErrorEntry(meta cyberPolicyOpsErrorMeta, mark *service.C
 		InboundEndpoint:   meta.InboundEndpoint,
 		RequestType:       &rt,
 		UserAgent:         meta.UserAgent,
+		ClientUserAgent:   meta.ClientUserAgent,
+		GatewayUserAgent:  meta.GatewayUserAgent,
+		UpstreamUserAgent: meta.UpstreamUserAgent,
 		APIKeyPrefix:      meta.APIKeyPrefix,
 		ErrorPhase:        "request",
 		ErrorType:         "cyber_policy",
@@ -4975,6 +4981,9 @@ func buildCyberSessionBlockedOpsEntry(meta cyberPolicyOpsErrorMeta) *service.Ops
 		InboundEndpoint:   meta.InboundEndpoint,
 		RequestType:       &rt,
 		UserAgent:         meta.UserAgent,
+		ClientUserAgent:   meta.ClientUserAgent,
+		GatewayUserAgent:  meta.GatewayUserAgent,
+		UpstreamUserAgent: meta.UpstreamUserAgent,
 		APIKeyPrefix:      meta.APIKeyPrefix,
 		ErrorPhase:        "request",
 		ErrorType:         "cyber_policy_session_blocked",
@@ -5126,6 +5135,7 @@ func (h *OpenAIGatewayHandler) enqueueCyberSessionBlockedOpsEntry(c *gin.Context
 	if apiKey.User != nil {
 		meta.UserID = apiKey.User.ID
 	}
+	meta.ClientUserAgent, meta.GatewayUserAgent, meta.UpstreamUserAgent = snapshotOpsUAs(c)
 	enqueueOpsErrorLog(h.opsService, buildCyberSessionBlockedOpsEntry(meta))
 }
 
@@ -5218,6 +5228,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarked(c *gin.Context, apiKey 
 		ClientIP:        clientIPStr,
 		CreatedAt:       time.Now(),
 	}
+	opsMeta.ClientUserAgent, opsMeta.GatewayUserAgent, opsMeta.UpstreamUserAgent = snapshotOpsUAs(c)
 	cyberLogOnly := h.cyberPolicyLogOnly(c, apiKey)
 	if gwSvc != nil && apiKey != nil && !cyberLogOnly {
 		block := buildCyberSessionBlock(apiKey.ID, c, cyberBlockBody)
