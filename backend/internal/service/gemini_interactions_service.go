@@ -207,7 +207,7 @@ func (s *GeminiMessagesCompatService) ForwardInteractions(
 		}
 		requestIDHeader = idHeader
 
-		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		resp, err = doOpsHTTP(c, s.httpUpstream, upstreamReq, proxyURL, account)
 		if err != nil {
 			return nil, "", s.handleUpstreamTransportError(ctx, c, account, err)
 		}

@@ -509,3 +509,53 @@ func TestGeminiForwardInteractions_FailedStreamAndTextOnlyDoNotPhantomChargeImag
 		require.Equal(t, 18, result.Usage.OutputTokens)
 	})
 }
+
+type interactionsUAStub struct {
+	interactionsHTTPStub
+	ua string
+}
+
+func (s *interactionsUAStub) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
+	if s.ua != "" {
+		req.Header.Set("User-Agent", s.ua)
+	}
+	return s.interactionsHTTPStub.Do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func TestGeminiForwardInteractions_RecordsUpstreamUserAgent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	respJSON := `{
+		"id": "v1_ua_1",
+		"object": "interaction",
+		"model": "gemini-nano-banana-3",
+		"status": "completed",
+		"outputs": [{"type": "text", "text": "ok"}],
+		"usage": {"total_input_tokens": 5, "total_output_tokens": 3}
+	}`
+	stub := &interactionsUAStub{
+		interactionsHTTPStub: interactionsHTTPStub{
+			resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(respJSON)),
+			},
+		},
+		ua: "gemini-cli/0.0.0-test",
+	}
+	svc := &GeminiMessagesCompatService{cfg: &config.Config{}, httpUpstream: stub}
+	account := &Account{
+		ID:          52,
+		Platform:    PlatformGemini,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "k", "base_url": "https://generativelanguage.googleapis.com"},
+	}
+	reqBody := []byte(`{"model":"gemini-nano-banana-3","input":"hello"}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(string(reqBody)))
+
+	_, interactionID, err := svc.ForwardInteractions(context.Background(), c, account, "gemini-nano-banana-3", false, reqBody)
+	require.NoError(t, err)
+	require.Equal(t, "v1_ua_1", interactionID)
+	require.Equal(t, stub.ua, OpsLastUpstreamUserAgent(c))
+}
