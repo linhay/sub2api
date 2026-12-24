@@ -392,7 +392,7 @@ func requestToJSONString(payload map[string]any) string {
 	return string(b)
 }
 
-func TestOpenAIGatewayService_BuildOpenAIWSHeadersPreservesCodexIdentity(t *testing.T) {
+func TestOpenAIGatewayService_BuildOpenAIWSHeadersStripsCodexIdentityForOfficialAPIKey(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -422,8 +422,12 @@ func TestOpenAIGatewayService_BuildOpenAIWSHeadersPreservesCodexIdentity(t *test
 	)
 
 	require.NoError(t, err)
-	require.Equal(t, "window-ws", headers.Get("X-Codex-Window-ID"))
-	require.Equal(t, "installation-ws", headers.Get("X-Codex-Installation-ID"))
+	// S2A-CODEX-008: official OpenAI API Key WS handshakes mirror the DSH fingerprint.
+	require.Empty(t, headers.Get("X-Codex-Window-ID"))
+	require.Empty(t, headers.Get("X-Codex-Installation-ID"))
+	require.Empty(t, headers.Get("OpenAI-Beta"))
+	require.Equal(t, openAIDSHDefaultUserAgent, headers.Get("User-Agent"))
+	require.Equal(t, "application/json", headers.Get("accept"))
 	require.Equal(t, "session-ws", headers.Get("session-id"))
 	require.Equal(t, "thread-ws", headers.Get("thread-id"))
 	require.Equal(t, "client-request-ws", headers.Get("x-client-request-id"))

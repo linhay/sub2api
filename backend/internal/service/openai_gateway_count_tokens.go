@@ -484,6 +484,8 @@ func (s *OpenAIGatewayService) buildInputTokensUpstreamRequest(
 	}
 
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）
+	// S2A-CODEX-008: OpenAI API Key accounts align outbound fingerprint with DSH.
+	s.applyOpenAIApiKeyDSHFingerprint(c, account, req.Header)
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	return req, nil

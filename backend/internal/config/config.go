@@ -1122,6 +1122,11 @@ type GatewayConfig struct {
 	// 取反义命名是为了让零值安全：该开关会发布为进程级快照，未经 viper 加载而手工构造的
 	// Config（测试、工具）其零值必须落在「强制统一开启」这一侧，否则会静默丢掉这层保护。
 	DisableCodexIdentityEnforcement bool `mapstructure:"disable_codex_identity_enforcement"`
+	// DisableOpenAIApiKeyDSHFingerprint 关闭「OpenAI API Key 账号出站指纹对齐 DSH」
+	// （SP-1114 S2A-CODEX-008）。默认开启：OpenAI API Key 账号出站剥离 Codex 专属头
+	// （originator/version/openai-beta/x-codex-* 等）并补齐 DSH/OpenAI SDK 头集；
+	// 置 true 回滚到旧的白名单透传行为。
+	DisableOpenAIApiKeyDSHFingerprint bool `mapstructure:"disable_openai_apikey_dsh_fingerprint"`
 	// DisableCodexOriginatorNormalization: 已废弃，等价于 DisableCodexIdentityEnforcement。
 	// 保留以兼容既有配置文件；加载时会折叠进新键，不要在新代码里直接读取。
 	DisableCodexOriginatorNormalization bool `mapstructure:"disable_codex_originator_normalization"`
@@ -2596,6 +2601,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
 	viper.SetDefault("gateway.force_codex_cli", false)
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
+	viper.SetDefault("gateway.disable_openai_apikey_dsh_fingerprint", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
 	viper.SetDefault("gateway.codex_image_generation_bridge_enabled", false)
 	viper.SetDefault("gateway.codex_video_read_bridge_enabled", false)

@@ -472,8 +472,16 @@ func TestCodexOutboundPR1RootSessionSubagentAndBackfillParity(t *testing.T) {
 		apiPTReq, err := svc.buildUpstreamRequestOpenAIPassthrough(context.Background(), newInboundWithCodexHeaders("/v1/responses"), apiKeyAcc, []byte(`{"model":"gpt-5.4"}`), "sk-test")
 		require.NoError(t, err)
 
-		for _, hdr := range []http.Header{compactReq.Header, compactPTReq.Header, apiHTTPReq.Header, apiPTReq.Header} {
+		// OAuth compact paths must NOT forward the 4 new hyphenated session headers.
+		for _, hdr := range []http.Header{compactReq.Header, compactPTReq.Header} {
 			for _, disallowed := range []string{"session-id", "thread-id", "x-client-request-id", "x-codex-parent-thread-id"} {
+				require.Empty(t, hdr.Get(disallowed), "disallowed header %s must not be forwarded", disallowed)
+			}
+		}
+		// S2A-CODEX-008: API Key HTTP paths align with the DSH fingerprint, so the DSH
+		// x-client-request-id header is forwarded; OAuth-only hyphenated session headers stay out.
+		for _, hdr := range []http.Header{apiHTTPReq.Header, apiPTReq.Header} {
+			for _, disallowed := range []string{"session-id", "thread-id", "x-codex-parent-thread-id"} {
 				require.Empty(t, hdr.Get(disallowed), "disallowed header %s must not be forwarded", disallowed)
 			}
 		}

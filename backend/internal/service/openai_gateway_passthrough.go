@@ -624,7 +624,7 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 		for key, values := range c.Request.Header {
 			lower := strings.ToLower(strings.TrimSpace(key))
 			allowSessionHeader := allowCodexOAuthSessionHeaders && openaiCodexOAuthSessionAllowedHeaders[lower]
-			if !allowSessionHeader && !isOpenAIPassthroughAllowedRequestHeader(lower, allowTimeoutHeaders) {
+			if !allowSessionHeader && !s.openAIPassthroughClientHeaderAllowed(account, lower, allowTimeoutHeaders) {
 				continue
 			}
 			for _, v := range values {
@@ -650,6 +650,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 			req.Header.Add(key, value)
 		}
 	}
+
+	// S2A-CODEX-008: OpenAI API Key accounts align outbound fingerprint with DSH.
+	s.applyOpenAIApiKeyDSHFingerprint(c, account, req.Header)
 
 	// OAuth 透传到 ChatGPT internal API 时补齐必要头。
 	if account.UsesOpenAICodexProtocol() {

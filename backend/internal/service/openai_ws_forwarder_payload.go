@@ -112,6 +112,20 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 			"thread-id",
 			"x-client-request-id",
 		}
+		if s.openAIApiKeyDSHFingerprintEnabled(account) {
+			// S2A-CODEX-008: OpenAI API Key WS handshakes carry the DSH header set.
+			wsHeaderNames = append(wsHeaderNames,
+				"accept",
+				"sec-fetch-mode",
+				"x-stainless-lang",
+				"x-stainless-package-version",
+				"x-stainless-os",
+				"x-stainless-arch",
+				"x-stainless-runtime",
+				"x-stainless-runtime-version",
+				"x-stainless-retry-count",
+			)
+		}
 		if account != nil && account.UsesOpenAICodexProtocol() {
 			wsHeaderNames = append(wsHeaderNames,
 				"version",
@@ -181,6 +195,8 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		betaValue = openAIWSBetaV1Value
 	}
 	headers.Set("OpenAI-Beta", betaValue)
+	// S2A-CODEX-008: OpenAI API Key accounts align outbound fingerprint with DSH.
+	s.applyOpenAIApiKeyDSHFingerprint(c, account, headers)
 
 	customUA := ""
 	if account != nil {
@@ -188,7 +204,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	}
 	if strings.TrimSpace(customUA) != "" {
 		headers.Set("user-agent", customUA)
-	} else if c != nil {
+	} else if c != nil && !s.openAIApiKeyDSHFingerprintEnabled(account) {
 		if ua := strings.TrimSpace(c.GetHeader("User-Agent")); ua != "" {
 			headers.Set("user-agent", ua)
 		}

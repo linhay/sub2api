@@ -53,7 +53,12 @@ func consumeGatewayUA(c *gin.Context, now int64) {
 	if err != nil || len(raw) > opsErrorLogMaxUserAgentBytes {
 		return
 	}
-	c.Set(opsUAKey, gatewayUAs{normalizeOpsPersistentUserAgent(string(raw)), normalizeOpsPersistentUserAgent(forwarded)})
+	entry := gatewayUAs{normalizeOpsPersistentUserAgent(string(raw)), normalizeOpsPersistentUserAgent(forwarded)}
+	c.Set(opsUAKey, entry)
+	// S2A-CODEX-008: expose the verified client UA to the service layer so
+	// OpenAI API Key egress can restore the real client identity instead of the
+	// Router-rewritten Codex User-Agent.
+	service.SetOpsClientUserAgent(c, entry.client)
 }
 
 // snapshotOpsUAs captures the three UA stages while the gin context is still

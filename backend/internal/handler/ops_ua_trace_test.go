@@ -40,8 +40,16 @@ func TestOpsGatewayUA(t *testing.T) {
 			if entry.ClientUserAgent != "deepseek-harness" || entry.GatewayUserAgent != "Codex Desktop" {
 				t.Fatal("missing trace")
 			}
-		} else if entry.ClientUserAgent != "" || entry.GatewayUserAgent != "" {
-			t.Fatal("untrusted trace accepted")
+			if got := service.OpsClientUserAgent(c); got != "deepseek-harness" {
+				t.Fatalf("verified client UA not exposed to service layer: %q", got)
+			}
+		} else {
+			if entry.ClientUserAgent != "" || entry.GatewayUserAgent != "" {
+				t.Fatal("untrusted trace accepted")
+			}
+			if got := service.OpsClientUserAgent(c); got != "" {
+				t.Fatalf("untrusted trace must not expose client UA to service layer: %q", got)
+			}
 		}
 	}
 }

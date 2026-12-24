@@ -998,13 +998,15 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 		}
 	}
 	for key, values := range c.Request.Header {
-		if !openaiPassthroughAllowedHeaders[strings.ToLower(key)] {
+		if !s.openAIPassthroughClientHeaderAllowed(account, strings.ToLower(key), false) {
 			continue
 		}
 		for _, value := range values {
 			req.Header.Add(key, value)
 		}
 	}
+	// S2A-CODEX-008: OpenAI API Key accounts align outbound fingerprint with DSH.
+	s.applyOpenAIApiKeyDSHFingerprint(c, account, req.Header)
 	customUA := account.GetOpenAIUserAgent()
 	if customUA != "" {
 		req.Header.Set("User-Agent", customUA)

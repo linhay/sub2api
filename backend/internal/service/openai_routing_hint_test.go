@@ -178,8 +178,18 @@ func TestOpenAIHTTPPassthroughStripsOnlyOAuthLegacyResponsesBeta(t *testing.T) {
 		require.Equal(t, []string{"future_feature=v1", "another_feature=v2"}, headers.Values("OpenAI-Beta"))
 	})
 
-	t.Run("api key explicit beta remains caller controlled", func(t *testing.T) {
+	t.Run("official api key explicit codex beta is stripped", func(t *testing.T) {
 		headers := build(t, apiKey, []string{"responses=experimental, future_feature=v1"}, false)
+		require.Empty(t, headers.Values("OpenAI-Beta"))
+	})
+
+	t.Run("third-party api key explicit beta remains caller controlled", func(t *testing.T) {
+		thirdParty := &Account{
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Credentials: map[string]any{"api_key": "test-api-key", "base_url": "https://example.com/v1"},
+		}
+		headers := build(t, thirdParty, []string{"responses=experimental, future_feature=v1"}, false)
 		require.Equal(t, []string{"responses=experimental, future_feature=v1"}, headers.Values("OpenAI-Beta"))
 	})
 }

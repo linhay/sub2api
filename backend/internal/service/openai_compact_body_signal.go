@@ -252,6 +252,10 @@ func applyOpenAICodexBetaFeatures(c *gin.Context, account *Account, h http.Heade
 	if h == nil {
 		return
 	}
+	// S2A-CODEX-008: official OpenAI API Key accounts never emit Codex-only headers.
+	if isOpenAIOfficialAPIKeyAccount(account) {
+		return
+	}
 	if isOpenAINativeCompactionV2(c) {
 		ensureOpenAIRemoteCompactionV2BetaFeature(h)
 		return

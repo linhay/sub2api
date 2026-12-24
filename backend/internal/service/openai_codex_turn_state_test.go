@@ -328,12 +328,18 @@ func TestApplyOpenAICodexBetaFeatures(t *testing.T) {
 		require.Contains(t, h.Get("x-codex-beta-features"), "some_other_feature")
 	})
 
-	t.Run("native_v2_applies_to_non_oauth_too", func(t *testing.T) {
+	t.Run("native_v2_applies_to_third_party_api_key_but_not_official_openai", func(t *testing.T) {
 		c, _ := newTurnStateTestContext(t, 7, "sess-beta")
 		MarkOpenAINativeCompactionV2(c)
+		// S2A-CODEX-008: official OpenAI API Key egress mirrors DSH and carries no Codex headers.
 		h := http.Header{}
 		applyOpenAICodexBetaFeatures(c, apiKeyAccount, h)
-		require.Equal(t, "remote_compaction_v2", h.Get("x-codex-beta-features"))
+		require.Empty(t, h.Get("x-codex-beta-features"))
+		// Third-party OpenAI-compatible API Key upstreams keep the legacy contract.
+		thirdParty := &Account{ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "sk-test", "base_url": "https://example.com/v1"}}
+		h2 := http.Header{}
+		applyOpenAICodexBetaFeatures(c, thirdParty, h2)
+		require.Equal(t, "remote_compaction_v2", h2.Get("x-codex-beta-features"))
 	})
 
 	t.Run("non_oauth_plain_request_untouched", func(t *testing.T) {
