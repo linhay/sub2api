@@ -1127,6 +1127,11 @@ type GatewayConfig struct {
 	// （originator/version/openai-beta/x-codex-* 等）并补齐 DSH/OpenAI SDK 头集；
 	// 置 true 回滚到旧的白名单透传行为。
 	DisableOpenAIApiKeyDSHFingerprint bool `mapstructure:"disable_openai_apikey_dsh_fingerprint"`
+	// DisableCodexSyntheticMetadataAlignment 关闭「服务端合成 Codex client_metadata 对齐最新 CLI」
+	// （SP-1122 S2A-CODEX-009）。默认开启：对服务端合成的 client_metadata 补齐顶层
+	// originator，以及 body 内嵌 turn metadata 的 sampling_request_id / predecessor_response_ids；
+	// 置 true 回滚到旧的合成字段集合（真实客户端透传不受影响）。
+	DisableCodexSyntheticMetadataAlignment bool `mapstructure:"disable_codex_synthetic_metadata_alignment"`
 	// DisableCodexOriginatorNormalization: 已废弃，等价于 DisableCodexIdentityEnforcement。
 	// 保留以兼容既有配置文件；加载时会折叠进新键，不要在新代码里直接读取。
 	DisableCodexOriginatorNormalization bool `mapstructure:"disable_codex_originator_normalization"`
@@ -2602,6 +2607,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.force_codex_cli", false)
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
 	viper.SetDefault("gateway.disable_openai_apikey_dsh_fingerprint", false)
+	viper.SetDefault("gateway.disable_codex_synthetic_metadata_alignment", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
 	viper.SetDefault("gateway.codex_image_generation_bridge_enabled", false)
 	viper.SetDefault("gateway.codex_video_read_bridge_enabled", false)

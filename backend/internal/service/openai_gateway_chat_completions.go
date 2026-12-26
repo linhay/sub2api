@@ -334,6 +334,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			reqBody["prompt_cache_key"] = promptCacheKey
 		}
 		osBucket := s.codexRequestOSBucket(c, account)
+		// S2A-CODEX-009 provenance: record client_metadata presence before the
+		// server-side installation/account/fallback helpers populate it.
+		_, clientProvidedClientMetadata := reqBody["client_metadata"]
+		stageCodexClientMetadataClientProvidedOnce(c, codexSyntheticMetadataDefaultScope, clientProvidedClientMetadata && reqBody["client_metadata"] != nil)
 		applyCodexAccountIdentityClientMetadataMapForOS(reqBody, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket)
 		applyCodexClientMetadataForOS(reqBody, account, osBucket)
 		applyCodexFallbackClientMetadataMapForOS(c, account, reqBody, promptCacheKey, osBucket)

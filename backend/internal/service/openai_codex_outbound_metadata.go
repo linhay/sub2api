@@ -345,9 +345,15 @@ func applyCodexFallbackClientMetadataMap(c *gin.Context, account *Account, reqBo
 }
 
 func applyCodexFallbackClientMetadataMapForOS(c *gin.Context, account *Account, reqBody map[string]any, fallbackSession, osBucket string) bool {
+	return applyCodexFallbackClientMetadataMapForOSWithOptions(c, account, reqBody, fallbackSession, osBucket, defaultCodexFallbackMetadataOptions())
+}
+
+func applyCodexFallbackClientMetadataMapForOSWithOptions(c *gin.Context, account *Account, reqBody map[string]any, fallbackSession, osBucket string, options codexFallbackMetadataOptions) bool {
+	stageCodexSyntheticClientMetadata(c, false)
 	if reqBody == nil || account == nil || !account.UsesOpenAICodexProtocol() {
 		return false
 	}
+	_, clientMetadataPresent := reqBody["client_metadata"]
 	if existing, exists := reqBody["client_metadata"]; exists && existing != nil {
 		if _, ok := existing.(map[string]any); !ok {
 			if _, okStr := existing.(map[string]string); !okStr {
@@ -355,11 +361,14 @@ func applyCodexFallbackClientMetadataMapForOS(c *gin.Context, account *Account, 
 			}
 		}
 	}
+	cmSynthesized := codexClientMetadataSynthesizedForFallback(c, clientMetadataPresent && reqBody["client_metadata"] != nil)
 
 	meta := ensureStagedCodexFallbackTurnMetadataForOS(c, account, getAPIKeyIDFromContext(c), fallbackSession, osBucket)
 	if meta == nil {
 		return false
 	}
+	alignmentActive := codexSyntheticMetadataAlignmentActive()
+	stageCodexSyntheticClientMetadata(c, alignmentActive && cmSynthesized)
 
 	var cm map[string]any
 	switch existing := reqBody["client_metadata"].(type) {
@@ -448,9 +457,16 @@ func applyCodexFallbackClientMetadataMapForOS(c *gin.Context, account *Account, 
 
 	if existingTurnJSON == "" {
 		if !clientHasInboundTurnMetadataHeader(c) {
-			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(turnID, meta.turnStartedAtUnixMs, installID, sessionID, threadID, windowID, meta.contextWindowID); ok {
-				cm[openAIWSTurnMetadataHeader] = turnJSON
-				meta.resolvedTurnJSON = turnJSON
+			if boundedTurnJSON, ok := buildMinimalCodexTurnMetadataJSON(turnID, meta.turnStartedAtUnixMs, installID, sessionID, threadID, windowID, meta.contextWindowID); ok {
+				bodyTurnJSON := boundedTurnJSON
+				if alignmentActive && cmSynthesized && options.allowSamplingRequestID {
+					samplingRequestID, predecessors := codexSyntheticSamplingFields(c, options, codexPreviousResponseIDFromMap(reqBody))
+					bodyTurnJSON = enrichCodexTurnMetadataJSONWithSampling(boundedTurnJSON, samplingRequestID, predecessors)
+				}
+				cm[openAIWSTurnMetadataHeader] = bodyTurnJSON
+				// Header reuse must stay bounded: never stage sampling fields for
+				// applyCodexOutboundFallbackHeadersForOS.
+				meta.resolvedTurnJSON = boundedTurnJSON
 				changed = true
 			}
 		}
@@ -462,6 +478,11 @@ func applyCodexFallbackClientMetadataMapForOS(c *gin.Context, account *Account, 
 			changed = true
 		}
 		meta.resolvedTurnJSON = finalTurnJSON
+		if alignmentActive {
+			if boundedTurnJSON, _ := stripCodexSyntheticTurnMetadataFields(finalTurnJSON); strings.TrimSpace(boundedTurnJSON) != "" {
+				meta.resolvedTurnJSON = boundedTurnJSON
+			}
+		}
 	}
 	if changed {
 		reqBody["client_metadata"] = cm
@@ -484,17 +505,26 @@ func applyCodexFallbackClientMetadataRaw(c *gin.Context, account *Account, body 
 }
 
 func applyCodexFallbackClientMetadataRawForOS(c *gin.Context, account *Account, body []byte, fallbackSession, osBucket string) ([]byte, bool, error) {
+	return applyCodexFallbackClientMetadataRawForOSWithOptions(c, account, body, fallbackSession, osBucket, defaultCodexFallbackMetadataOptions())
+}
+
+func applyCodexFallbackClientMetadataRawForOSWithOptions(c *gin.Context, account *Account, body []byte, fallbackSession, osBucket string, options codexFallbackMetadataOptions) ([]byte, bool, error) {
+	stageCodexSyntheticClientMetadata(c, false)
 	if len(body) == 0 || account == nil || !account.UsesOpenAICodexProtocol() {
 		return body, false, nil
 	}
-	if cm := gjson.GetBytes(body, "client_metadata"); cm.Exists() && !cm.IsObject() {
+	existingClientMetadata := gjson.GetBytes(body, "client_metadata")
+	if existingClientMetadata.Exists() && !existingClientMetadata.IsObject() {
 		return body, false, nil
 	}
+	cmSynthesized := codexClientMetadataSynthesizedForFallback(c, existingClientMetadata.Exists())
 
 	meta := ensureStagedCodexFallbackTurnMetadataForOS(c, account, getAPIKeyIDFromContext(c), fallbackSession, osBucket)
 	if meta == nil {
 		return body, false, nil
 	}
+	alignmentActive := codexSyntheticMetadataAlignmentActive()
+	stageCodexSyntheticClientMetadata(c, alignmentActive && cmSynthesized)
 
 	next := body
 	changed := false
@@ -585,13 +615,20 @@ func applyCodexFallbackClientMetadataRawForOS(c *gin.Context, account *Account, 
 
 	if existingTurn == "" {
 		if !clientHasInboundTurnMetadataHeader(c) {
-			if turnJSON, ok := buildMinimalCodexTurnMetadataJSON(resolvedTurnID, meta.turnStartedAtUnixMs, existingInstall, existingSession, existingThread, existingWindow, meta.contextWindowID); ok {
-				updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, turnJSON)
+			if boundedTurnJSON, ok := buildMinimalCodexTurnMetadataJSON(resolvedTurnID, meta.turnStartedAtUnixMs, existingInstall, existingSession, existingThread, existingWindow, meta.contextWindowID); ok {
+				bodyTurnJSON := boundedTurnJSON
+				if alignmentActive && cmSynthesized && options.allowSamplingRequestID {
+					samplingRequestID, predecessors := codexSyntheticSamplingFields(c, options, codexPreviousResponseIDFromRaw(next))
+					bodyTurnJSON = enrichCodexTurnMetadataJSONWithSampling(boundedTurnJSON, samplingRequestID, predecessors)
+				}
+				updated, err := sjson.SetBytes(next, "client_metadata."+openAIWSTurnMetadataHeader, bodyTurnJSON)
 				if err != nil {
 					return body, false, err
 				}
 				next = updated
-				meta.resolvedTurnJSON = turnJSON
+				// Header reuse must stay bounded: never stage sampling fields for
+				// applyCodexOutboundFallbackHeadersForOS.
+				meta.resolvedTurnJSON = boundedTurnJSON
 				changed = true
 			}
 		}
@@ -607,6 +644,11 @@ func applyCodexFallbackClientMetadataRawForOS(c *gin.Context, account *Account, 
 			changed = true
 		}
 		meta.resolvedTurnJSON = finalTurnJSON
+		if alignmentActive {
+			if boundedTurnJSON, _ := stripCodexSyntheticTurnMetadataFields(finalTurnJSON); strings.TrimSpace(boundedTurnJSON) != "" {
+				meta.resolvedTurnJSON = boundedTurnJSON
+			}
+		}
 	}
 
 	if existingPCK := strings.TrimSpace(gjson.GetBytes(next, "prompt_cache_key").String()); existingPCK == "" && existingSession != "" {
@@ -655,6 +697,7 @@ func applyCodexOutboundFallbackHeadersForOS(c *gin.Context, account *Account, he
 			headers.Set("x-codex-window-id", threadID+":0")
 		}
 	}
+	alignmentActive := codexSyntheticMetadataAlignmentActive()
 	existingTurn := strings.TrimSpace(headers.Get(openAIWSTurnMetadataHeader))
 	if existingTurn == "" {
 		staged := stagedCodexFallbackTurnMetadata(c, account)
@@ -669,6 +712,13 @@ func applyCodexOutboundFallbackHeadersForOS(c *gin.Context, account *Account, he
 				staged.contextWindowID,
 			); ok {
 				reused = updated
+			}
+			if alignmentActive {
+				// Body-embedded turn metadata may legitimately carry sampling
+				// fields; the direct header is bounded and must strip them.
+				if stripped, _ := stripCodexSyntheticTurnMetadataFields(reused); strings.TrimSpace(stripped) != "" {
+					reused = stripped
+				}
 			}
 			headers.Set(openAIWSTurnMetadataHeader, reused)
 		} else {
@@ -697,7 +747,9 @@ func applyCodexOutboundFallbackHeadersForOS(c *gin.Context, account *Account, he
 		if staged := stagedCodexFallbackTurnMetadata(c, account); staged != nil {
 			contextWindowID = staged.contextWindowID
 		}
-		if updatedTurn, ok := syncExistingTurnMetadataFields(
+		updatedTurn := existingTurn
+		changed := false
+		if syncedTurn, ok := syncExistingTurnMetadataFields(
 			existingTurn,
 			installID,
 			headers.Get("session-id"),
@@ -705,6 +757,16 @@ func applyCodexOutboundFallbackHeadersForOS(c *gin.Context, account *Account, he
 			headers.Get("x-codex-window-id"),
 			contextWindowID,
 		); ok {
+			updatedTurn = syncedTurn
+			changed = true
+		}
+		if alignmentActive {
+			if stripped, strippedChanged := stripCodexSyntheticTurnMetadataFields(updatedTurn); strippedChanged {
+				updatedTurn = stripped
+				changed = true
+			}
+		}
+		if changed {
 			headers.Set(openAIWSTurnMetadataHeader, updatedTurn)
 		}
 	}

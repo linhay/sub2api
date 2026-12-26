@@ -626,6 +626,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			markDecodedModified()
 		}
 		osBucket := s.codexRequestOSBucket(c, account)
+		// S2A-CODEX-009 provenance: record client_metadata presence before the
+		// server-side installation/account/fallback helpers populate it.
+		_, clientProvidedClientMetadata := decoded["client_metadata"]
+		stageCodexClientMetadataClientProvidedOnce(c, codexSyntheticMetadataDefaultScope, clientProvidedClientMetadata && decoded["client_metadata"] != nil)
 		// 带真实 device_id 时补齐 client_metadata 安装标识，与真实 Codex 对齐（compact 形态不同，跳过）。
 		if !isCompactRequest && applyCodexClientMetadataForOS(decoded, account, osBucket) {
 			markDecodedModified()
@@ -1738,6 +1742,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 	logOpenAIRoutingDiagnosticsFromBody(ctx, account, "http", req.Header, body, "not_applicable")
 
 	if err := applyMappedGPT55LiteCompatibility(req, account, body); err != nil {
+		return nil, err
+	}
+	// S2A-CODEX-009: final originator header is the single source of truth for
+	// server-synthesized client_metadata.originator; must run before compression.
+	if err := syncCodexSyntheticOriginatorIntoHTTPRequest(c, req); err != nil {
 		return nil, err
 	}
 	return req, nil

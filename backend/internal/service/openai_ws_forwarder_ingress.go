@@ -253,6 +253,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 		}
 
+		// S2A-CODEX-009 provenance: capture whether this client frame carried
+		// client_metadata before active-turn/account/fallback helpers populate it.
+		stageCodexClientMetadataClientProvidedOnce(c, fmt.Sprintf("ws-turn:%d", turn), gjson.GetBytes(trimmed, "client_metadata").Exists())
 		values := gjson.GetManyBytes(trimmed, "type", "model", "prompt_cache_key", "previous_response_id")
 		eventType := strings.TrimSpace(values[0].String())
 		normalized := trimmed
@@ -370,7 +373,13 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if metaChanged {
 				normalized = metaPayload
 			}
-			fbPayload, fbChanged, fbErr := applyCodexFallbackClientMetadataRawForOS(c, account, normalized, strings.TrimSpace(gjson.GetBytes(normalized, "prompt_cache_key").String()), osBucket)
+			// S2A-CODEX-009: scope sampling_request_id to this WS turn so account
+			// failover retries of the same turn reuse it while the next turn gets a new id.
+			fbPayload, fbChanged, fbErr := applyCodexFallbackClientMetadataRawForOSWithOptions(
+				c, account, normalized,
+				strings.TrimSpace(gjson.GetBytes(normalized, "prompt_cache_key").String()), osBucket,
+				codexFallbackMetadataOptions{samplingScope: fmt.Sprintf("ws-turn:%d", turn), allowSamplingRequestID: true},
+			)
 			if fbErr != nil {
 				return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fallback metadata", fbErr)
 			}
@@ -1189,6 +1198,22 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		upstreamPayload = stampOpenAIWSStreamRequestStartMsRaw(upstreamPayload, account)
+		// S2A-CODEX-009: handshake headers were finalized after parseClientPayload,
+		// so backfill synthetic client_metadata.originator from the final header
+		// here (covers first turn, follow-up turns, and retries on the same turn).
+		if account.UsesOpenAICodexProtocol() && codexSyntheticClientMetadataRequested(c) {
+			syncedPayload, syncChanged, syncErr := syncCodexSyntheticClientMetadataOriginator(
+				upstreamPayload,
+				baseAcquireReq.Headers.Get("originator"),
+				true,
+			)
+			if syncErr != nil {
+				return nil, wrapOpenAIWSIngressTurnError("sync_synthetic_metadata", syncErr, false)
+			}
+			if syncChanged {
+				upstreamPayload = syncedPayload
+			}
+		}
 		recordOpsWSUserAgent(c, account.ID, lease, nil)
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(

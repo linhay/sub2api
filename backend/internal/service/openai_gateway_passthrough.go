@@ -174,6 +174,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		osBucket := s.codexRequestOSBucket(c, account)
+		// S2A-CODEX-009 provenance: record client_metadata presence before the
+		// server-side installation/account/fallback helpers populate it.
+		stageCodexClientMetadataClientProvidedOnce(c, codexSyntheticMetadataDefaultScope, gjson.GetBytes(body, "client_metadata").Exists())
 		accountScopedBody, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRawForOS(body, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket)
 		if scopeErr != nil {
 			return nil, scopeErr
@@ -753,6 +756,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	logOpenAIRoutingDiagnosticsFromBody(ctx, account, "http_passthrough", req.Header, body, "not_applicable")
 
 	if err := applyMappedGPT55LiteCompatibility(req, account, body); err != nil {
+		return nil, err
+	}
+	// S2A-CODEX-009: final originator header is the single source of truth for
+	// server-synthesized client_metadata.originator; must run before compression.
+	if err := syncCodexSyntheticOriginatorIntoHTTPRequest(c, req); err != nil {
 		return nil, err
 	}
 	return req, nil

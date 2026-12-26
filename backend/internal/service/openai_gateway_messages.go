@@ -279,6 +279,10 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 			promptCacheKey = codexResult.PromptCacheKey
 		}
 		osBucket := s.codexRequestOSBucket(c, account)
+		// S2A-CODEX-009 provenance: record client_metadata presence before the
+		// server-side installation/account/fallback helpers populate it.
+		_, clientProvidedClientMetadata := reqBody["client_metadata"]
+		stageCodexClientMetadataClientProvidedOnce(c, codexSyntheticMetadataDefaultScope, clientProvidedClientMetadata && reqBody["client_metadata"] != nil)
 		applyCodexAccountIdentityClientMetadataMapForOS(reqBody, codexAccountIdentitySource(c, account), apiKeyID, codexClientSessionID(c), osBucket)
 		applyCodexClientMetadataForOS(reqBody, account, osBucket)
 		applyCodexFallbackClientMetadataMapForOS(c, account, reqBody, promptCacheKey, osBucket)
@@ -444,6 +448,12 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		}
 		if compatTurnState != "" && req.Header.Get("x-codex-turn-state") == "" {
 			req.Header.Set("x-codex-turn-state", compatTurnState)
+		}
+		// S2A-CODEX-009: buildUpstreamRequest runs with compatMessagesBridgeContext,
+		// which strips originator before its internal enforce step. Identity is
+		// restored above, so sync synthetic client_metadata.originator here too.
+		if err := syncCodexSyntheticOriginatorIntoHTTPRequest(c, req); err != nil {
+			return nil, fmt.Errorf("sync upstream codex synthetic metadata: %w", err)
 		}
 		return req, nil
 	}

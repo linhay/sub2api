@@ -781,6 +781,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 	}
 	osBucket := s.codexRequestOSBucket(c, account)
+	// S2A-CODEX-009 provenance: capture whether the opening client frame carried
+	// client_metadata before account/installation/fallback helpers populate it.
+	stageCodexClientMetadataClientProvidedOnce(c, "ws-v2-first", gjson.GetBytes(firstClientMessage, "client_metadata").Exists())
 	accountScopedFirst, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRawForOS(firstClientMessage, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket)
 	if scopeErr != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
@@ -788,6 +791,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if accountScoped {
 		firstClientMessage = accountScopedFirst
 	}
+	firstSyntheticClientMetadata := false
 	if account.UsesOpenAICodexProtocol() {
 		metaFirst, metaChanged, metaErr := applyCodexClientMetadataRawForOS(firstClientMessage, account, osBucket)
 		if metaErr != nil {
@@ -796,10 +800,19 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		if metaChanged {
 			firstClientMessage = metaFirst
 		}
-		fbFirst, fbChanged, fbErr := applyCodexFallbackClientMetadataRawForOS(c, account, firstClientMessage, strings.TrimSpace(gjson.GetBytes(firstClientMessage, "prompt_cache_key").String()), osBucket)
+		firstEventType := strings.TrimSpace(gjson.GetBytes(firstClientMessage, "type").String())
+		firstAllowsSampling := firstEventType == "" || firstEventType == "response.create"
+		// S2A-CODEX-009: first-frame sampling_request_id scope is stable across
+		// handler-level failover retries of this connection's opening frame.
+		fbFirst, fbChanged, fbErr := applyCodexFallbackClientMetadataRawForOSWithOptions(
+			c, account, firstClientMessage,
+			strings.TrimSpace(gjson.GetBytes(firstClientMessage, "prompt_cache_key").String()), osBucket,
+			codexFallbackMetadataOptions{samplingScope: "ws-v2-first", allowSamplingRequestID: firstAllowsSampling},
+		)
 		if fbErr != nil {
 			return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fallback metadata", fbErr)
 		}
+		firstSyntheticClientMetadata = codexSyntheticClientMetadataRequested(c)
 		if fbChanged {
 			firstClientMessage = fbFirst
 		}
@@ -1010,6 +1023,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 
 	completedTurns := atomic.Int32{}
+	var syntheticSamplingFrameSeq atomic.Int64
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
 	clientFrameConn := &openAIWSClientFrameConn{
@@ -1083,6 +1097,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				}
 			}
 			if isResponseCreate || eventType == "session.update" {
+				// S2A-CODEX-009 provenance per frame: capture before account and
+				// fallback helpers create client_metadata.
+				stageCodexClientMetadataClientProvided(c, gjson.GetBytes(payload, "client_metadata").Exists())
 				accountScopedPayload, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRawForOS(payload, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c), osBucket)
 				if scopeErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
@@ -1098,10 +1115,22 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					if metaChanged {
 						payload = metaPayload
 					}
-					fbPayload, fbChanged, fbErr := applyCodexFallbackClientMetadataRawForOS(c, account, payload, strings.TrimSpace(gjson.GetBytes(payload, "prompt_cache_key").String()), osBucket)
+					// S2A-CODEX-009: only response.create frames are sampling
+					// requests; session.update keeps originator alignment but must
+					// not receive sampling_request_id / predecessor_response_ids.
+					samplingScope := ""
+					if isResponseCreate {
+						samplingScope = fmt.Sprintf("ws-v2-turn:%d", syntheticSamplingFrameSeq.Add(1))
+					}
+					fbPayload, fbChanged, fbErr := applyCodexFallbackClientMetadataRawForOSWithOptions(
+						c, account, payload,
+						strings.TrimSpace(gjson.GetBytes(payload, "prompt_cache_key").String()), osBucket,
+						codexFallbackMetadataOptions{samplingScope: samplingScope, allowSamplingRequestID: isResponseCreate},
+					)
 					if fbErr != nil {
 						return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket fallback metadata", fbErr)
 					}
+					syntheticClientMetadata := codexSyntheticClientMetadataRequested(c)
 					if fbChanged {
 						payload = fbPayload
 					}
@@ -1116,6 +1145,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						}
 						if fpChanged {
 							payload = fpPayload
+						}
+					}
+					// Headers were finalized at handshake setup before this
+					// per-frame filter runs; sync synthetic originator from them.
+					if syntheticClientMetadata {
+						syncedPayload, syncChanged, syncErr := syncCodexSyntheticClientMetadataOriginator(payload, headers.Get("originator"), true)
+						if syncErr != nil {
+							return payload, nil, syncErr
+						}
+						if syncChanged {
+							payload = syncedPayload
 						}
 					}
 				}
@@ -1245,6 +1285,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// 首帧在策略过滤之前单独写出，不能复用后续 ReadFrame filter 的现写。
 	// 只改发往上游的副本，relay 仍用未打时间戳的 firstClientMessage 做模型与帧类型判断。
 	outboundFirstMessage := stampOpenAIWSStreamRequestStartMsRaw(firstClientMessage, account)
+	if account.UsesOpenAICodexProtocol() && firstSyntheticClientMetadata {
+		syncedFirst, syncChanged, syncErr := syncCodexSyntheticClientMetadataOriginator(outboundFirstMessage, headers.Get("originator"), true)
+		if syncErr != nil {
+			cancelFirstWrite()
+			return syncErr
+		}
+		if syncChanged {
+			outboundFirstMessage = syncedFirst
+		}
+	}
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, outboundFirstMessage)
 	cancelFirstWrite()
 	if firstWriteErr != nil {
