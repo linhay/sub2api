@@ -45,6 +45,20 @@ func turnMetadataFromBody(t *testing.T, body []byte) string {
 	return turn.String()
 }
 
+func clientMetadataMap(t *testing.T, body map[string]any) map[string]any {
+	t.Helper()
+	cm, ok := body["client_metadata"].(map[string]any)
+	require.True(t, ok, "body client_metadata must be an object")
+	return cm
+}
+
+func turnMetadataString(t *testing.T, cm map[string]any) string {
+	t.Helper()
+	raw, ok := cm[openAIWSTurnMetadataHeader].(string)
+	require.True(t, ok, "client_metadata.%s must be a string", openAIWSTurnMetadataHeader)
+	return raw
+}
+
 func TestCodexSyntheticMetadataMapAddsOriginatorAndSamplingBodyOnly(t *testing.T) {
 	prev := codexSyntheticMetadataAlignmentEnabled.Load()
 	t.Cleanup(func() { codexSyntheticMetadataAlignmentEnabled.Store(prev) })
@@ -59,11 +73,11 @@ func TestCodexSyntheticMetadataMapAddsOriginatorAndSamplingBodyOnly(t *testing.T
 	require.True(t, applyCodexFallbackClientMetadataMapForOS(c, acc, body, "sess-synthetic-01", codexOSBucketMac))
 	require.True(t, codexSyntheticClientMetadataRequested(c))
 
-	cm := body["client_metadata"].(map[string]any)
+	cm := clientMetadataMap(t, body)
 	_, hasOriginator := cm["originator"]
 	require.False(t, hasOriginator, "originator is backfilled from the final outbound header after header finalization")
 
-	turnJSON := cm[openAIWSTurnMetadataHeader].(string)
+	turnJSON := turnMetadataString(t, cm)
 	requireUUIDv7(t, gjson.Get(turnJSON, "sampling_request_id").String())
 	require.Len(t, gjson.Get(turnJSON, "predecessor_response_ids").Array(), 1)
 	require.Equal(t, predecessor, gjson.Get(turnJSON, "predecessor_response_ids.0").String())
@@ -165,11 +179,11 @@ func TestCodexSyntheticMetadataPreservesClientProvidedMetadataAndStripsHeaderFie
 	}
 	applyCodexFallbackClientMetadataMapForOS(c, acc, body, "sess-client", codexOSBucketMac)
 	require.False(t, codexSyntheticClientMetadataRequested(c), "client-provided client_metadata is not server-synthesized")
-	cm := body["client_metadata"].(map[string]any)
+	cm := clientMetadataMap(t, body)
 	_, hasOriginator := cm["originator"]
 	require.False(t, hasOriginator)
-	require.Equal(t, "client-sampling-id", gjson.Get(cm[openAIWSTurnMetadataHeader].(string), "sampling_request_id").String())
-	require.Equal(t, "keep", gjson.Get(cm[openAIWSTurnMetadataHeader].(string), "unknown_key").String())
+	require.Equal(t, "client-sampling-id", gjson.Get(turnMetadataString(t, cm), "sampling_request_id").String())
+	require.Equal(t, "keep", gjson.Get(turnMetadataString(t, cm), "unknown_key").String())
 
 	// Incoming direct header carrying internal fields must be stripped (bounded header).
 	headers := make(http.Header)
@@ -208,8 +222,8 @@ func TestCodexSyntheticMetadataRollbackSwitchRestoresOldBehavior(t *testing.T) {
 	}
 	require.True(t, applyCodexFallbackClientMetadataMapForOS(c, acc, body, "sess-rollback", codexOSBucketMac))
 	require.False(t, codexSyntheticClientMetadataRequested(c))
-	cm := body["client_metadata"].(map[string]any)
-	turnJSON := cm[openAIWSTurnMetadataHeader].(string)
+	cm := clientMetadataMap(t, body)
+	turnJSON := turnMetadataString(t, cm)
 	require.False(t, gjson.Get(turnJSON, "sampling_request_id").Exists())
 	require.False(t, gjson.Get(turnJSON, "predecessor_response_ids").Exists())
 
@@ -262,9 +276,9 @@ func syncedBodyFromGetBody(t *testing.T, req *http.Request) []byte {
 	require.NotNil(t, req.GetBody)
 	bodyReader, err := req.GetBody()
 	require.NoError(t, err)
-	defer bodyReader.Close()
 	body, err := io.ReadAll(bodyReader)
 	require.NoError(t, err)
+	require.NoError(t, bodyReader.Close())
 	return body
 }
 
@@ -318,7 +332,7 @@ func TestCodexSyntheticMetadataProvenanceAcrossServerPopulatedClientMetadata(t *
 	require.Contains(t, body, "client_metadata")
 	require.True(t, applyCodexFallbackClientMetadataMapForOS(c, acc, body, "sess-staged-01", codexOSBucketMac))
 	require.True(t, codexSyntheticClientMetadataRequested(c))
-	turnJSON := body["client_metadata"].(map[string]any)[openAIWSTurnMetadataHeader].(string)
+	turnJSON := turnMetadataString(t, clientMetadataMap(t, body))
 	requireUUIDv7(t, gjson.Get(turnJSON, "sampling_request_id").String())
 
 	// Client-provided client_metadata that server helper extends stays
@@ -334,7 +348,7 @@ func TestCodexSyntheticMetadataProvenanceAcrossServerPopulatedClientMetadata(t *
 	applyCodexClientMetadataForOS(body2, acc2, codexOSBucketMac)
 	require.True(t, applyCodexFallbackClientMetadataMapForOS(c2, acc2, body2, "sess-staged-02", codexOSBucketMac))
 	require.False(t, codexSyntheticClientMetadataRequested(c2))
-	turnJSON2 := body2["client_metadata"].(map[string]any)[openAIWSTurnMetadataHeader].(string)
+	turnJSON2 := turnMetadataString(t, clientMetadataMap(t, body2))
 	require.False(t, gjson.Get(turnJSON2, "sampling_request_id").Exists())
 
 	// Retry within the same scope keeps the first provenance even when the retry
@@ -351,7 +365,7 @@ func TestCodexSyntheticMetadataProvenanceAcrossServerPopulatedClientMetadata(t *
 		codexFallbackMetadataOptions{samplingScope: "ws-turn:2", allowSamplingRequestID: true},
 	))
 	require.True(t, codexSyntheticClientMetadataRequested(c3))
-	retryTurn := retryBody["client_metadata"].(map[string]any)[openAIWSTurnMetadataHeader].(string)
+	retryTurn := turnMetadataString(t, clientMetadataMap(t, retryBody))
 	requireUUIDv7(t, gjson.Get(retryTurn, "sampling_request_id").String())
 }
 
