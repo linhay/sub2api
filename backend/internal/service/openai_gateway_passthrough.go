@@ -766,6 +766,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	// S2A-CODEX-010: converge client-provided originator and turn metadata sandbox
 	// to the settled outbound identity; must run before compression.
 	if account.UsesOpenAICodexProtocol() {
+		// S2A-CODEX-013: carry the current ChatGPT Desktop attestation header on
+		// ChatGPT OAuth Codex requests (never relay an inbound client value).
+		s.applyCodexOAuthAttestation(c, account, req.Header, osBucket)
 		if err := convergeCodexIdentityMetadataIntoHTTPRequest(req); err != nil {
 			return nil, err
 		}

@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -90,6 +93,24 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 		}
 		return c
 	}
+	requireGeneratedAttestation := func(t *testing.T, h http.Header) {
+		t.Helper()
+		raw := h.Get("x-oai-attestation")
+		require.NotEmpty(t, raw)
+		require.NotEqual(t, "signed-for-another-thread", raw)
+		var envelope struct {
+			V int    `json:"v"`
+			S int    `json:"s"`
+			T string `json:"t"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(raw), &envelope))
+		require.Equal(t, 1, envelope.V)
+		require.Equal(t, 0, envelope.S)
+		require.True(t, strings.HasPrefix(envelope.T, "v1."))
+		payload, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(envelope.T, "v1."))
+		require.NoError(t, err)
+		require.Contains(t, string(payload), "com.openai.codex")
+	}
 	requireHTTPPassthrough := func(t *testing.T, h http.Header) {
 		t.Helper()
 		for name, value := range httpPassthrough {
@@ -97,7 +118,7 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 		}
 		// Codex CLI only sends timing metrics on WS handshakes, never HTTP.
 		require.Empty(t, h.Get("x-responsesapi-include-timing-metrics"))
-		require.Empty(t, h.Get("x-oai-attestation"))
+		requireGeneratedAttestation(t, h)
 	}
 	requireNoTransportHeaders := func(t *testing.T, h http.Header) {
 		t.Helper()
@@ -107,6 +128,15 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 		}
 		require.Empty(t, h.Get("x-responsesapi-include-timing-metrics"))
 		require.Empty(t, h.Get("x-oai-attestation"))
+	}
+	requireOAuthCompactHeaders := func(t *testing.T, h http.Header) {
+		t.Helper()
+		require.Empty(t, h.Get("x-codex-exclude"))
+		for name := range httpPassthrough {
+			require.Empty(t, h.Get(name))
+		}
+		require.Empty(t, h.Get("x-responsesapi-include-timing-metrics"))
+		requireGeneratedAttestation(t, h)
 	}
 
 	t.Run("oauth forward responses", func(t *testing.T) {
@@ -143,7 +173,7 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 		)
 		require.NoError(t, err)
 		require.Equal(t, codexCLIVersion, req.Header.Get("version"))
-		requireNoTransportHeaders(t, req.Header)
+		requireOAuthCompactHeaders(t, req.Header)
 	})
 
 	t.Run("api key forward responses", func(t *testing.T) {
@@ -186,7 +216,7 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 			c.Request.Context(), c, oauth, body, "token",
 		)
 		require.NoError(t, err)
-		requireNoTransportHeaders(t, req.Header)
+		requireOAuthCompactHeaders(t, req.Header)
 	})
 
 	t.Run("api key passthrough responses", func(t *testing.T) {
@@ -228,7 +258,7 @@ func TestOpenAICodexTransportHeadersReachUpstream(t *testing.T) {
 			require.Equal(t, value, headers.Get(name))
 		}
 		require.Equal(t, "true", headers.Get("x-responsesapi-include-timing-metrics"))
-		require.Empty(t, headers.Get("x-oai-attestation"))
+		requireGeneratedAttestation(t, headers)
 	})
 
 	t.Run("oauth websocket handshake preserves retain exclude and rejects non-true timing metrics", func(t *testing.T) {

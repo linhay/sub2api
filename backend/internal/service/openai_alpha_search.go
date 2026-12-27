@@ -298,8 +298,12 @@ func (s *OpenAIGatewayService) buildOpenAIAlphaSearchResponsesWebSearchRequest(c
 	}
 	apiKeyID := getAPIKeyIDFromContext(c)
 	ensureCodexOutboundSessionHeaders(req.Header, strings.TrimSpace(gjson.GetBytes(alphaBody, "id").String()))
-	applyCodexAccountIdentityHeadersForOS(req.Header, codexAccountIdentitySource(c, account), apiKeyID, s.codexRequestOSBucket(c, account))
+	osBucket := s.codexRequestOSBucket(c, account)
+	applyCodexAccountIdentityHeadersForOS(req.Header, codexAccountIdentitySource(c, account), apiKeyID, osBucket)
 	enforceCodexIdentityHeadersWithUA(req.Header, s.codexIdentityOverrideUA(account))
+	if account.UsesOpenAICodexProtocol() {
+		s.applyCodexOAuthAttestation(c, account, req.Header, osBucket)
+	}
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	return req, nil
 }

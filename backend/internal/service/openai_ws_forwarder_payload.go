@@ -217,6 +217,9 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// 管理员显式配置传入（上面写进 headers 的值只在强制统一被关闭时才参与配对）。
 	if account != nil && account.UsesOpenAICodexProtocol() {
 		enforceCodexIdentityHeadersWithUA(headers, s.codexIdentityOverrideUA(account))
+		// S2A-CODEX-013: WS handshake carries the current ChatGPT Desktop
+		// attestation header (never relay an inbound client value).
+		s.applyCodexOAuthAttestation(c, account, headers, osBucket)
 	}
 
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）。
