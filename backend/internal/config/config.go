@@ -1132,6 +1132,11 @@ type GatewayConfig struct {
 	// originator，以及 body 内嵌 turn metadata 的 sampling_request_id / predecessor_response_ids；
 	// 置 true 回滚到旧的合成字段集合（真实客户端透传不受影响）。
 	DisableCodexSyntheticMetadataAlignment bool `mapstructure:"disable_codex_synthetic_metadata_alignment"`
+	// DisableCodexIdentityMetadataConvergence 关闭「出站身份与客户端 metadata 一致性收敛」
+	// （SP-1124 S2A-CODEX-010）。默认开启：最终出站 originator 头与已存在的
+	// client_metadata.originator 不一致时同步，x-codex-turn-metadata 头与 body 内嵌 JSON
+	// 的平台绑定 sandbox 标签与最终出站 UA 平台不一致时收敛；置 true 回滚到旧行为。
+	DisableCodexIdentityMetadataConvergence bool `mapstructure:"disable_codex_identity_metadata_convergence"`
 	// DisableCodexOriginatorNormalization: 已废弃，等价于 DisableCodexIdentityEnforcement。
 	// 保留以兼容既有配置文件；加载时会折叠进新键，不要在新代码里直接读取。
 	DisableCodexOriginatorNormalization bool `mapstructure:"disable_codex_originator_normalization"`
@@ -2608,6 +2613,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.disable_codex_identity_enforcement", false)
 	viper.SetDefault("gateway.disable_openai_apikey_dsh_fingerprint", false)
 	viper.SetDefault("gateway.disable_codex_synthetic_metadata_alignment", false)
+	viper.SetDefault("gateway.disable_codex_identity_metadata_convergence", false)
 	viper.SetDefault("gateway.disable_codex_originator_normalization", false)
 	viper.SetDefault("gateway.codex_image_generation_bridge_enabled", false)
 	viper.SetDefault("gateway.codex_video_read_bridge_enabled", false)

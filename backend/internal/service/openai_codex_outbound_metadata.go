@@ -45,20 +45,30 @@ func normalizeCodexOSBucket(bucket string) string {
 	}
 }
 
-// classifyCodexUAOSBucket 按与 cluster-gateway/router/codex_ua.go 同源的规则
-// 将 User-Agent 归类为 mac / windows / linux 三个 OS 桶，未知一律回落 mac。
-func classifyCodexUAOSBucket(ua string) string {
+// classifyKnownCodexUAOSBucket 按与 cluster-gateway/router/codex_ua.go 同源的规则
+// 将 User-Agent 归类为 mac / windows / linux 三个 OS 桶；无法识别时返回 false，
+// 供不允许猜测平台的下游（如 S2A-CODEX-010 metadata 收敛）使用。
+func classifyKnownCodexUAOSBucket(ua string) (string, bool) {
 	lower := strings.ToLower(strings.TrimSpace(ua))
 	switch {
 	case strings.Contains(lower, "windows"), strings.Contains(lower, "win32"), strings.Contains(lower, "win64"):
-		return codexOSBucketWindows
+		return codexOSBucketWindows, true
 	case strings.Contains(lower, "ubuntu"), strings.Contains(lower, "linux"), strings.Contains(lower, "debian"), strings.Contains(lower, "fedora"), strings.Contains(lower, "x11"):
-		return codexOSBucketLinux
+		return codexOSBucketLinux, true
 	case strings.Contains(lower, "mac os"), strings.Contains(lower, "macos"), strings.Contains(lower, "darwin"), strings.Contains(lower, "macintel"):
-		return codexOSBucketMac
+		return codexOSBucketMac, true
 	default:
-		return codexOSBucketMac
+		return "", false
 	}
+}
+
+// classifyCodexUAOSBucket 按与 cluster-gateway/router/codex_ua.go 同源的规则
+// 将 User-Agent 归类为 mac / windows / linux 三个 OS 桶，未知一律回落 mac。
+func classifyCodexUAOSBucket(ua string) string {
+	if bucket, ok := classifyKnownCodexUAOSBucket(ua); ok {
+		return bucket
+	}
+	return codexOSBucketMac
 }
 
 // resolveCodexEffectiveOutboundUserAgent 预测当前请求最终生效的出站 User-Agent，

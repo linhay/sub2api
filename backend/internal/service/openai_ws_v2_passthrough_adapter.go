@@ -1158,6 +1158,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 							payload = syncedPayload
 						}
 					}
+					// S2A-CODEX-010: converge client-provided metadata to final handshake identity.
+					if codexIdentityMetadataConvergenceActive() {
+						convergedPayload, convChanged, convErr := convergeCodexOutboundIdentityMetadata(payload, headers.Get("originator"), headers.Get("user-agent"))
+						if convErr != nil {
+							return payload, nil, convErr
+						}
+						if convChanged {
+							payload = convergedPayload
+						}
+					}
 				}
 			}
 			if isResponseCreate {
@@ -1293,6 +1303,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 		if syncChanged {
 			outboundFirstMessage = syncedFirst
+		}
+	}
+	if account.UsesOpenAICodexProtocol() && codexIdentityMetadataConvergenceActive() {
+		convergedFirst, convChanged, convErr := convergeCodexOutboundIdentityMetadata(outboundFirstMessage, headers.Get("originator"), headers.Get("user-agent"))
+		if convErr != nil {
+			cancelFirstWrite()
+			return convErr
+		}
+		if convChanged {
+			outboundFirstMessage = convergedFirst
 		}
 	}
 	firstWriteErr := relayUpstreamFrameConn.WriteFrame(firstWriteCtx, coderws.MessageText, outboundFirstMessage)

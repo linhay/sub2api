@@ -233,6 +233,10 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		strings.TrimSpace(headers.Get(openAICodexRoutingHintHeader)) != "",
 		"soft_routing_hint",
 	)
+	// S2A-CODEX-010: align x-codex-turn-metadata sandbox tag with final outbound UA.
+	if account != nil && account.UsesOpenAICodexProtocol() {
+		convergeCodexTurnMetadataHeaderSandbox(headers)
+	}
 
 	return headers, sessionResolution, nil
 }

@@ -763,6 +763,13 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	if err := syncCodexSyntheticOriginatorIntoHTTPRequest(c, req); err != nil {
 		return nil, err
 	}
+	// S2A-CODEX-010: converge client-provided originator and turn metadata sandbox
+	// to the settled outbound identity; must run before compression.
+	if account.UsesOpenAICodexProtocol() {
+		if err := convergeCodexIdentityMetadataIntoHTTPRequest(req); err != nil {
+			return nil, err
+		}
+	}
 	return req, nil
 }
 

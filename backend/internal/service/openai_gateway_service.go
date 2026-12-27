@@ -586,6 +586,7 @@ func NewOpenAIGatewayService(
 	if cfg != nil {
 		SetCodexIdentityEnforcementEnabled(!cfg.Gateway.DisableCodexIdentityEnforcement)
 		SetCodexSyntheticMetadataAlignmentEnabled(!cfg.Gateway.DisableCodexSyntheticMetadataAlignment)
+		SetCodexIdentityMetadataConvergenceEnabled(!cfg.Gateway.DisableCodexIdentityMetadataConvergence)
 	}
 	svc := &OpenAIGatewayService{
 		accountRepo:         accountRepo,

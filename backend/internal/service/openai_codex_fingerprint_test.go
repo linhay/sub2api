@@ -890,7 +890,8 @@ func TestBuildUpstreamRequestOpenAIPassthrough_AppliesStagedFingerprint(t *testi
 	turnMetadata := req.Header.Get("x-codex-turn-metadata")
 	require.NotEmpty(t, turnMetadata)
 	assert.Contains(t, turnMetadata, ids.sessionID, "turn-metadata JSON 中的 session_id 应被收敛")
-	assert.Contains(t, turnMetadata, `"sandbox":"seatbelt"`, "turn-metadata 未指定字段应原样保留")
+	// 请求 UA 是 Linux 规范身份、turn-metadata 仍携带 macOS seatbelt，出站前按最终 UA 收敛为 seccomp。
+	assert.Contains(t, turnMetadata, `"sandbox":"seccomp"`, "turn-metadata sandbox 应随出站 UA 收敛")
 }
 
 func TestBuildUpstreamRequestOpenAIPassthrough_OffModeKeepsIsolatedSession(t *testing.T) {

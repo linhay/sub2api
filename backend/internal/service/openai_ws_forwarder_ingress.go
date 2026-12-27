@@ -1214,6 +1214,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				upstreamPayload = syncedPayload
 			}
 		}
+		// S2A-CODEX-010: converge client-provided metadata to the final handshake identity.
+		if account.UsesOpenAICodexProtocol() && codexIdentityMetadataConvergenceActive() {
+			convergedPayload, convChanged, convErr := convergeCodexOutboundIdentityMetadata(
+				upstreamPayload,
+				strings.TrimSpace(baseAcquireReq.Headers.Get("originator")),
+				baseAcquireReq.Headers.Get("user-agent"),
+			)
+			if convErr != nil {
+				return nil, wrapOpenAIWSIngressTurnError("converge_identity_metadata", convErr, false)
+			}
+			if convChanged {
+				upstreamPayload = convergedPayload
+			}
+		}
 		recordOpsWSUserAgent(c, account.ID, lease, nil)
 		if err := lease.WriteJSONWithContextTimeout(ctx, json.RawMessage(upstreamPayload), s.openAIWSWriteTimeout()); err != nil {
 			return nil, wrapOpenAIWSIngressTurnError(

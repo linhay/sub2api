@@ -455,6 +455,12 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		if err := syncCodexSyntheticOriginatorIntoHTTPRequest(c, req); err != nil {
 			return nil, fmt.Errorf("sync upstream codex synthetic metadata: %w", err)
 		}
+		// S2A-CODEX-010: converge client-provided metadata to the final outbound identity.
+		if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
+			if err := convergeCodexIdentityMetadataIntoHTTPRequest(req); err != nil {
+				return nil, fmt.Errorf("converge upstream codex identity metadata: %w", err)
+			}
+		}
 		return req, nil
 	}
 
