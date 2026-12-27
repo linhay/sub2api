@@ -38,12 +38,12 @@ func topLevelKeys(t *testing.T, raw []byte) []string {
 }
 
 func TestReorderCodexRequestJSONHTTPOrder(t *testing.T) {
-	input := []byte(`{"zzz":1,"client_metadata":{"thread_id":"t","x-codex-turn-metadata":"{\"model\":\"gpt-5.4\",\"session_id\":\"s\",\"window_id\":\"w\"}","session_id":"s"},"prompt_cache_key":"pk","stream":true,"model":"gpt-5.4","input":[{"type":"message"}],"tools":[],"tool_choice":"auto","parallel_tool_calls":true,"reasoning":{"effort":"high"},"store":false,"include":[],"unknown_b":{"x":1}}`)
+	input := []byte(`{"zzz":1,"client_metadata":{"thread_id":"t","x-codex-turn-metadata":"{\"model\":\"gpt-5.4\",\"session_id\":\"s\",\"window_id\":\"w\",\"reasoning_effort\":\"low\",\"sampling_request_id\":\"sam-1\",\"predecessor_response_ids\":[],\"root_turn_id\":\"r\"}","session_id":"s"},"prompt_cache_key":"pk","text":{"verbosity":"low"},"stream":true,"model":"gpt-5.4","input":[{"type":"message"}],"tools":[],"tool_choice":"auto","parallel_tool_calls":true,"reasoning":{"effort":"high"},"store":false,"include":[],"unknown_b":{"x":1}}`)
 
 	got := ReorderCodexRequestJSON(input)
 	wantTop := []string{
 		"model", "stream", "input", "tools", "tool_choice", "parallel_tool_calls",
-		"reasoning", "store", "include", "prompt_cache_key", "client_metadata",
+		"reasoning", "store", "include", "prompt_cache_key", "text", "client_metadata",
 		"zzz", "unknown_b",
 	}
 	if topKeys := topLevelKeys(t, got); !reflect.DeepEqual(topKeys, wantTop) {
@@ -64,7 +64,7 @@ func TestReorderCodexRequestJSONHTTPOrder(t *testing.T) {
 		t.Fatalf("client_metadata keys changed: %v", cmKeys)
 	}
 	embedded, _ := parsed.ClientMetadata["x-codex-turn-metadata"].(string)
-	if embedded != `{"session_id":"s","window_id":"w","model":"gpt-5.4"}` {
+	if embedded != `{"session_id":"s","window_id":"w","root_turn_id":"r","sampling_request_id":"sam-1","predecessor_response_ids":[],"model":"gpt-5.4","reasoning_effort":"low"}` {
 		t.Fatalf("embedded turn metadata order mismatch: %s", embedded)
 	}
 	if string(got) == string(input) {
@@ -157,32 +157,40 @@ func TestReorderTurnMetadataJSONAndHeader(t *testing.T) {
 
 func TestFilterWSHeadersForWire(t *testing.T) {
 	headers := http.Header{
-		"Authorization":            {"Bearer t"},
-		"User-Agent":               {"codex_cli_rs/0.180.0"},
-		"Originator":               {"codex_cli_rs"},
-		"OpenAI-Beta":              {"responses_websockets=2026-02-06"},
-		"X-Codex-Window-Id":        {"w"},
-		"X-Codex-Turn-Metadata":    {"{}"},
-		"X-Codex-Exclude":          {"a,b"},
-		"X-Codex-Beta-Features":    {"f"},
-		"X-Client-Request-Id":      {"r"},
-		"Session-Id":               {"s"},
-		"Thread-Id":                {"t"},
-		"Sec-WebSocket-Extensions": {"permessage-deflate"},
-		"Accept-Encoding":          {"gzip"},
-		"Connection":               {"Upgrade"},
-		"Upgrade":                  {"websocket"},
-		"Sec-WebSocket-Key":        {"k"},
-		"Sec-WebSocket-Version":    {"13"},
-		"Host":                     {"example.com"},
-		"X-Unknown-Z":              {"z"},
-		"X-Unknown-A":              {"a"},
+		"Authorization":                 {"Bearer t"},
+		"ChatGPT-Account-ID":            {"acct"},
+		"User-Agent":                    {"Codex Desktop/0.180.0-alpha.5.1"},
+		"Originator":                    {"Codex Desktop"},
+		"Version":                       {"0.180.0-alpha.5.1"},
+		"X-Codex-Installation-Id":       {"i"},
+		"X-Codex-Routing-Hint":          {"model=gpt-5.4"},
+		"X-Oai-Attestation":             {"att"},
+		"OpenAI-Beta":                   {"responses_websockets=2026-02-06"},
+		"X-Codex-Window-Id":             {"w"},
+		"X-Codex-Turn-Metadata":         {"{}"},
+		"X-Codex-Exclude-Stream-Fields": {"delta"},
+		"X-Codex-Exclude":               {"a,b"},
+		"X-Codex-Beta-Features":         {"f"},
+		"X-Client-Request-Id":           {"r"},
+		"Session-Id":                    {"s"},
+		"Thread-Id":                     {"t"},
+		"Sec-WebSocket-Extensions":      {"permessage-deflate"},
+		"Accept-Encoding":               {"gzip"},
+		"Connection":                    {"Upgrade"},
+		"Upgrade":                       {"websocket"},
+		"Sec-WebSocket-Key":             {"k"},
+		"Sec-WebSocket-Version":         {"13"},
+		"Host":                          {"example.com"},
+		"X-Unknown-Z":                   {"z"},
+		"X-Unknown-A":                   {"a"},
 	}
 	got := FilterWSHeadersForWire(headers)
 	want := []string{
-		"authorization", "user-agent", "originator", "openai-beta",
-		"x-codex-turn-metadata", "x-codex-exclude", "x-codex-beta-features",
-		"x-client-request-id", "session-id", "thread-id", "x-codex-window-id",
+		"chatgpt-account-id", "authorization", "user-agent", "originator",
+		"x-codex-installation-id", "version", "x-codex-exclude-stream-fields",
+		"x-codex-exclude", "x-codex-beta-features", "x-client-request-id",
+		"session-id", "thread-id", "x-codex-window-id", "x-codex-turn-metadata",
+		"x-codex-routing-hint", "x-oai-attestation", "openai-beta",
 		"sec-websocket-extensions", "x-unknown-a", "x-unknown-z",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -210,6 +218,9 @@ func TestBuildWSHandshakeRequestMatchesDesktopOrderAndCasing(t *testing.T) {
 	req.Header.Set("Session-Id", "s")
 	req.Header.Set("Thread-Id", "t")
 	req.Header.Set("X-Codex-Window-Id", "w")
+	req.Header.Set("X-Codex-Installation-Id", "i")
+	req.Header.Set("X-Codex-Routing-Hint", "model=gpt-5.4")
+	req.Header.Set("X-Oai-Attestation", "att")
 	req.Header.Set("Sec-WebSocket-Extensions", "permessage-deflate")
 	req.Header.Set("Accept-Encoding", "gzip")
 	req.Header.Set("X-Unknown-Z", "z")
@@ -223,13 +234,12 @@ func TestBuildWSHandshakeRequestMatchesDesktopOrderAndCasing(t *testing.T) {
 		"Upgrade: websocket",
 		"Sec-WebSocket-Version: 13",
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
-		"authorization: Bearer token",
 		"chatgpt-account-id: acct",
+		"authorization: Bearer token",
 		"user-agent: codex_cli_rs/0.180.0",
-		"version: 0.180.0",
 		"originator: codex_cli_rs",
-		"openai-beta: responses_websockets=2026-02-06",
-		`x-codex-turn-metadata: {"session_id":"s"}`,
+		"x-codex-installation-id: i",
+		"version: 0.180.0",
 		"x-codex-exclude-stream-fields: delta",
 		"x-codex-exclude: tools",
 		"x-codex-beta-features: remote_compaction_v2",
@@ -237,6 +247,10 @@ func TestBuildWSHandshakeRequestMatchesDesktopOrderAndCasing(t *testing.T) {
 		"session-id: s",
 		"thread-id: t",
 		"x-codex-window-id: w",
+		`x-codex-turn-metadata: {"session_id":"s"}`,
+		"x-codex-routing-hint: model=gpt-5.4",
+		"x-oai-attestation: att",
+		"openai-beta: responses_websockets=2026-02-06",
 		"sec-websocket-extensions: permessage-deflate",
 		"x-unknown-a: a",
 		"x-unknown-z: z",

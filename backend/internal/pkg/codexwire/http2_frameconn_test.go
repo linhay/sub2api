@@ -80,18 +80,32 @@ func TestOrderHTTP2HeaderFields(t *testing.T) {
 		{Name: ":method", Value: "POST"},
 		{Name: "x-unknown", Value: "u"},
 		{Name: "content-type", Value: "application/json"},
+		{Name: "content-encoding", Value: "zstd"},
 		{Name: "cookie", Value: "b=2"},
 		{Name: "x-codex-turn-metadata", Value: "{}"},
 		{Name: ":scheme", Value: "https"},
 		{Name: "accept", Value: "text/event-stream"},
 		{Name: ":authority", Value: "chatgpt.com"},
 		{Name: "x-client-request-id", Value: "r"},
+		{Name: "x-codex-routing-hint", Value: "model=gpt-5.4"},
+		{Name: "x-codex-installation-id", Value: "i"},
+		{Name: "chatgpt-account-id", Value: "acct"},
+		{Name: "originator", Value: "Codex Desktop"},
+		{Name: "version", Value: "0.180.0-alpha.5.1"},
+		{Name: "x-oai-attestation", Value: "att"},
+		{Name: "x-openai-internal-codex-responses-lite", Value: "true"},
+		{Name: "accept-encoding", Value: "zstd,gzip"},
+		{Name: "content-length", Value: "42"},
 	}
 	got := OrderHTTP2HeaderFields(fields)
 	wantNames := []string{
 		":method", ":scheme", ":authority", ":path",
-		"x-codex-turn-metadata", "x-client-request-id", "accept",
-		"content-type", "authorization", "cookie", "cookie", "user-agent", "x-unknown",
+		"version", "x-codex-turn-metadata", "x-oai-attestation",
+		"x-openai-internal-codex-responses-lite", "x-codex-routing-hint",
+		"x-codex-installation-id", "x-client-request-id", "accept",
+		"content-encoding", "content-type", "authorization",
+		"chatgpt-account-id", "cookie", "cookie", "originator",
+		"user-agent", "accept-encoding", "content-length", "x-unknown",
 	}
 	var gotNames []string
 	for _, f := range got {

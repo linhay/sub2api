@@ -15,36 +15,37 @@ import (
 	"strings"
 )
 
-// Codex HTTP/2 header wire order captured from Codex Desktop (2026-12-27).
-// Pseudo headers use hyper's :method,:scheme,:authority,:path order; common
-// headers follow the desktop capture and OAuth-only headers are placed at
-// their plausible Codex CLI insertion points. Unknown headers are appended in
-// their original order.
+// Codex HTTP/2 header wire order captured from an OAuth-signed Codex Desktop
+// request (2026-12-27, chatgpt.com target so trusted-host headers are present).
+// Pseudo headers use hyper's :method,:scheme,:authority,:path order. Unknown
+// headers are appended in their original order.
 var CodexHTTP2HeaderOrder = []string{
 	":method",
 	":scheme",
 	":authority",
 	":path",
+	"version",
 	"x-codex-exclude-stream-fields",
 	"x-codex-exclude",
 	"x-codex-beta-features",
 	"x-codex-window-id",
 	"x-codex-turn-metadata",
+	"x-oai-attestation",
+	"x-openai-internal-codex-responses-lite",
+	"x-codex-routing-hint",
+	"x-codex-installation-id",
 	"x-client-request-id",
 	"session-id",
 	"thread-id",
 	"accept",
+	"content-encoding",
 	"content-type",
 	"authorization",
 	"chatgpt-account-id",
 	"cookie",
 	"originator",
 	"user-agent",
-	"version",
 	"accept-encoding",
-	"x-codex-installation-id",
-	"x-codex-routing-hint",
-	"content-encoding",
 	"content-length",
 }
 
@@ -62,6 +63,7 @@ var codexTopLevelKeyOrder = []string{
 	"store",
 	"include",
 	"prompt_cache_key",
+	"text",
 	"generate",
 	"client_metadata",
 }
@@ -87,6 +89,8 @@ var codexTurnMetadataKeyOrder = []string{
 	"request_kind",
 	"history_initialization",
 	"root_turn_id",
+	"sampling_request_id",
+	"predecessor_response_ids",
 	"sandbox",
 	"sandbox_mode",
 	"auto_review_enabled",
@@ -95,6 +99,7 @@ var codexTurnMetadataKeyOrder = []string{
 	"turn_started_at_unix_ms",
 	"analytics_enabled",
 	"model",
+	"reasoning_effort",
 }
 
 type wireHeaderName struct {
@@ -103,23 +108,24 @@ type wireHeaderName struct {
 }
 
 // CodexWSHandshakeHeaderOrder mirrors the raw HTTP/1.1 WebSocket upgrade header
-// order and casing captured from Codex Desktop:
+// order and casing captured from an OAuth-signed Codex Desktop request
+// (chatgpt.com host, trusted-host installation id present):
 //
 //	Host, Connection, Upgrade, Sec-WebSocket-Version, Sec-WebSocket-Key,
-//	authorization, user-agent, originator, openai-beta, x-codex-*, ...
+//	chatgpt-account-id, authorization, user-agent, originator,
+//	x-codex-installation-id, version, x-codex-exclude-stream-fields, ...
 var CodexWSHandshakeHeaderOrder = []wireHeaderName{
 	{"host", "Host"},
 	{"connection", "Connection"},
 	{"upgrade", "Upgrade"},
 	{"sec-websocket-version", "Sec-WebSocket-Version"},
 	{"sec-websocket-key", "Sec-WebSocket-Key"},
-	{"authorization", "authorization"},
 	{"chatgpt-account-id", "chatgpt-account-id"},
+	{"authorization", "authorization"},
 	{"user-agent", "user-agent"},
-	{"version", "version"},
 	{"originator", "originator"},
-	{"openai-beta", "openai-beta"},
-	{"x-codex-turn-metadata", "x-codex-turn-metadata"},
+	{"x-codex-installation-id", "x-codex-installation-id"},
+	{"version", "version"},
 	{"x-codex-exclude-stream-fields", "x-codex-exclude-stream-fields"},
 	{"x-codex-exclude", "x-codex-exclude"},
 	{"x-codex-beta-features", "x-codex-beta-features"},
@@ -127,8 +133,10 @@ var CodexWSHandshakeHeaderOrder = []wireHeaderName{
 	{"session-id", "session-id"},
 	{"thread-id", "thread-id"},
 	{"x-codex-window-id", "x-codex-window-id"},
-	{"x-codex-installation-id", "x-codex-installation-id"},
+	{"x-codex-turn-metadata", "x-codex-turn-metadata"},
 	{"x-codex-routing-hint", "x-codex-routing-hint"},
+	{"x-oai-attestation", "x-oai-attestation"},
+	{"openai-beta", "openai-beta"},
 	{"x-codex-parent-thread-id", "x-codex-parent-thread-id"},
 	{"x-codex-turn-state", "x-codex-turn-state"},
 	{"x-openai-memgen-request", "x-openai-memgen-request"},
