@@ -6,9 +6,10 @@ package codexwire
 
 import (
 	"bytes"
-	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
-	"math/big"
+	"math/rand"
 	"net/http"
 	"sort"
 	"strings"
@@ -275,7 +276,7 @@ func transformCodexClientMetadata(raw json.RawMessage) json.RawMessage {
 	for _, f := range obj.fields {
 		keys = append(keys, f.key)
 	}
-	order := shuffledStringOrder(keys)
+	order := shuffledStringOrder(keys, raw)
 	return marshalOrderedObject(obj, order, func(key string, value json.RawMessage) json.RawMessage {
 		if key != "x-codex-turn-metadata" {
 			return value
@@ -292,16 +293,16 @@ func transformCodexClientMetadata(raw json.RawMessage) json.RawMessage {
 	})
 }
 
-// shuffledStringOrder returns a cryptographically shuffled copy of keys to
-// mirror Rust HashMap serialization order for client_metadata.
-func shuffledStringOrder(keys []string) []string {
+// shuffledStringOrder returns a shuffled copy of keys to mirror Rust HashMap
+// serialization order for client_metadata. The permutation is seeded from the
+// raw metadata JSON so distinct requests vary while an HTTP retry of the same
+// logical request reproduces byte-identical bodies.
+func shuffledStringOrder(keys []string, seed []byte) []string {
 	out := append([]string(nil), keys...)
+	sum := sha256.Sum256(seed)
+	rng := rand.New(rand.NewSource(int64(binary.BigEndian.Uint64(sum[:8]))))
 	for i := len(out) - 1; i > 0; i-- {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
-		if err != nil {
-			return append([]string(nil), keys...)
-		}
-		j := int(n.Int64())
+		j := rng.Intn(i + 1)
 		out[i], out[j] = out[j], out[i]
 	}
 	return out

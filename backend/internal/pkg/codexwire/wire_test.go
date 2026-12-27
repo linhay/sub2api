@@ -3,6 +3,7 @@ package codexwire
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"sort"
@@ -74,9 +75,19 @@ func TestReorderCodexRequestJSONHTTPOrder(t *testing.T) {
 func TestShuffledStringOrderPreservesSetAndVaries(t *testing.T) {
 	base := []string{"session_id", "turn_id", "root_turn_id", "originator", "x-codex-installation-id", "x-codex-window-id", "x-codex-turn-metadata", "thread_id"}
 	orig := append([]string(nil), base...)
+	seed := []byte(`{"session_id":"s","turn_id":"t","x-codex-installation-id":"i","thread_id":"th","root_turn_id":"r","originator":"Codex Desktop","x-codex-window-id":"w","x-codex-turn-metadata":"{}"}`)
+	seedText := string(seed)
+	first := shuffledStringOrder(base, seed)
+	requireSame := func(a, b []string) {
+		t.Helper()
+		if !reflect.DeepEqual(a, b) {
+			t.Fatalf("shuffle not deterministic: %v vs %v", a, b)
+		}
+	}
+	requireSame(first, shuffledStringOrder(base, seed))
 	seenDifferent := false
 	for i := 0; i < 30; i++ {
-		got := shuffledStringOrder(base)
+		got := shuffledStringOrder(base, []byte(seedText+fmt.Sprintf("-%d", i)))
 		if len(got) != len(base) {
 			t.Fatalf("length changed: %d vs %d", len(got), len(base))
 		}
