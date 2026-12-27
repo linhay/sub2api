@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
 	coderws "github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -132,13 +135,38 @@ func (d *coderOpenAIWSClientDialer) Dial(
 			return true
 		},
 	}
-	if proxy := strings.TrimSpace(proxyURL); proxy != "" {
-		proxyClient, err := d.proxyHTTPClient(proxy)
-		if err != nil {
-			return nil, 0, nil, err
+	useCodexWire := codexwire.WSFidelityFromContext(ctx)
+	if useCodexWire {
+		// S2A-CODEX-011: Codex OAuth upstream WS uses the Codex Desktop rustls
+		// ClientHello (no ALPN) and raw upgrade header order. Unsupported proxy
+		// schemes fall back to the standard transport below.
+		var parsedProxy *url.URL
+		if proxy := strings.TrimSpace(proxyURL); proxy != "" {
+			parsed, parseErr := url.Parse(proxy)
+			if parseErr != nil {
+				return nil, 0, nil, fmt.Errorf("invalid proxy url: %w", parseErr)
+			}
+			parsedProxy = parsed
 		}
-		opts.HTTPClient = proxyClient
+		wsTransport, transportErr := codexwire.NewWSTransport(parsedProxy, 0)
+		if transportErr == nil {
+			opts.HTTPClient = &http.Client{Transport: wsTransport}
+		} else if errors.Is(transportErr, codexwire.ErrUnsupportedProxy) {
+			useCodexWire = false
+		} else {
+			return nil, 0, nil, fmt.Errorf("build codex ws transport: %w", transportErr)
+		}
 	}
+	if !useCodexWire {
+		if proxy := strings.TrimSpace(proxyURL); proxy != "" {
+			proxyClient, err := d.proxyHTTPClient(proxy)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			opts.HTTPClient = proxyClient
+		}
+	}
+	wrapped.codexWire = useCodexWire
 
 	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
 	if err != nil {
@@ -290,6 +318,7 @@ func (d *coderOpenAIWSClientDialer) SnapshotTransportMetrics() OpenAIWSTransport
 
 type coderOpenAIWSClientConn struct {
 	conn          *coderws.Conn
+	codexWire     bool
 	upstreamPings atomic.Int64
 }
 
@@ -308,6 +337,16 @@ func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) erro
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if c.codexWire {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(value); err != nil {
+			return err
+		}
+		payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+		return c.WriteFrame(ctx, coderws.MessageText, payload)
 	}
 	return wsjson.Write(ctx, c.conn, value)
 }
@@ -352,6 +391,10 @@ func (c *coderOpenAIWSClientConn) WriteFrame(ctx context.Context, msgType coderw
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if c.codexWire && (msgType == coderws.MessageText || msgType == coderws.MessageBinary) {
+		// S2A-CODEX-011: emit Codex request/frame JSON in Codex Desktop order.
+		payload = codexwire.ReorderCodexRequestJSON(payload)
 	}
 	return c.conn.Write(ctx, msgType, payload)
 }

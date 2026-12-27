@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
@@ -943,6 +944,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		// never sees this handshake. Apply the same account-scoped jar here.
 		dialHeaders := applyChatGPTCloudflareRequestCookies(s.chatGPTCookieRegistry(), account.ID, proxyURL, wsURL, headers)
 		dialCtx, written := traceOpsUserAgent(dialCtx)
+		if account.UsesOpenAICodexProtocol() {
+			// S2A-CODEX-011: select the Codex Desktop rustls + ordered WS handshake.
+			dialCtx = codexwire.WithWSFidelity(dialCtx)
+		}
 		upstreamConn, statusCode, handshakeHeaders, err = dialer.Dial(dialCtx, wsURL, dialHeaders, proxyURL)
 		handshakeUserAgent = opsWSHandshakeUserAgent(written, dialHeaders, upstreamConn, statusCode)
 		setOpsUpstreamUserAgent(c, account.ID, handshakeUserAgent)

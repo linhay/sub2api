@@ -1755,6 +1755,11 @@ func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.
 		if err := convergeCodexIdentityMetadataIntoHTTPRequest(req); err != nil {
 			return nil, err
 		}
+		// S2A-CODEX-011: Codex Desktop wire order for JSON + headers and select
+		// the rustls / ordered-HTTP2 transport in the repository layer.
+		if err := applyCodexHTTPWireFidelity(req); err != nil {
+			return nil, err
+		}
 	}
 	return req, nil
 }

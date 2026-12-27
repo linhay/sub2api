@@ -223,8 +223,9 @@ func applyOpenAICodexRequiredHeaders(h http.Header, account *Account, compact bo
 	if strings.TrimSpace(h.Get("x-codex-exclude-stream-fields")) == "" {
 		h.Set("x-codex-exclude-stream-fields", openAICodexDefaultExcludeStreamFieldsHeader)
 	}
-	// SP-1114 (R1-4): Align with reqwest gzip+zstd Accept-Encoding on Codex OAuth HTTP paths.
-	h.Set("Accept-Encoding", "gzip, zstd")
+	// S2A-CODEX-011: Codex Desktop sends "zstd,gzip" (no space, zstd first) on
+	// Codex OAuth HTTP requests; match its exact Accept-Encoding wire value.
+	h.Set("Accept-Encoding", "zstd,gzip")
 }
 
 // applyOpenAICodexProbeHeaders 为合成探测请求补齐 Codex 身份和引擎指纹。

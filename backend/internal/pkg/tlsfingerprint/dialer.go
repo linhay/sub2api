@@ -5,9 +5,11 @@ package tlsfingerprint
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -30,6 +32,17 @@ type Profile struct {
 	KeyShareGroups      []uint16 // Empty uses [X25519]
 	PSKModes            []uint16 // Empty uses [psk_dhe_ke]
 	Extensions          []uint16 // Extension type IDs in order; empty uses default Node.js 24.x order
+	// ShuffleExtensions emits extensions in a fresh random order on every
+	// handshake. Rustls (Codex Desktop) randomizes ClientHello extension order,
+	// so a fixed order would itself be a stable fingerprint.
+	ShuffleExtensions bool
+	// SNIOnlyForDomain omits the server_name extension for IP-literal targets
+	// (Rustls never sends SNI for an IP address).
+	SNIOnlyForDomain bool
+	// TLSVersMin/TLSVersMax override the legacy ClientHello version bounds.
+	// Zero keeps the historical TLS 1.0..1.3 defaults.
+	TLSVersMin uint16
+	TLSVersMax uint16
 }
 
 // Dialer creates TLS connections with custom fingerprints.
@@ -275,7 +288,18 @@ func performTLSHandshake(ctx context.Context, conn net.Conn, profile *Profile, a
 		host = addr
 	}
 
-	spec := buildClientHelloSpecFromProfile(profile)
+	specProfile := profile
+	if profile != nil && profile.SNIOnlyForDomain && net.ParseIP(host) != nil {
+		clone := *profile
+		clone.Extensions = make([]uint16, 0, len(profile.Extensions))
+		for _, id := range profile.Extensions {
+			if id != 0 {
+				clone.Extensions = append(clone.Extensions, id)
+			}
+		}
+		specProfile = &clone
+	}
+	spec := buildClientHelloSpecFromProfile(specProfile)
 	tlsConn := utls.UClient(conn, &utls.Config{ServerName: host}, utls.HelloCustom)
 
 	if err := tlsConn.ApplyPreset(spec); err != nil {
@@ -391,6 +415,9 @@ func buildClientHelloSpecFromProfile(profile *Profile) *utls.ClientHelloSpec {
 	if profile != nil && len(profile.Extensions) > 0 {
 		extOrder = profile.Extensions
 	}
+	if profile != nil && profile.ShuffleExtensions && len(extOrder) > 1 {
+		extOrder = shuffledExtensionOrder(extOrder)
+	}
 
 	// Build extensions list from the ordered IDs.
 	// Parametric extensions (curves, sigalgs, etc.) are populated with resolved profile values.
@@ -447,13 +474,40 @@ func buildClientHelloSpecFromProfile(profile *Profile) *utls.ClientHelloSpec {
 		extensions = append(extensions, &utls.UtlsGREASEExtension{})
 	}
 
+	tlsVersMin := uint16(utls.VersionTLS10)
+	tlsVersMax := uint16(utls.VersionTLS13)
+	if profile != nil {
+		if profile.TLSVersMin != 0 {
+			tlsVersMin = profile.TLSVersMin
+		}
+		if profile.TLSVersMax != 0 {
+			tlsVersMax = profile.TLSVersMax
+		}
+	}
 	return &utls.ClientHelloSpec{
 		CipherSuites:       cipherSuites,
 		CompressionMethods: []uint8{0}, // null compression only (standard)
 		Extensions:         extensions,
-		TLSVersMax:         utls.VersionTLS13,
-		TLSVersMin:         utls.VersionTLS10,
+		TLSVersMax:         tlsVersMax,
+		TLSVersMin:         tlsVersMin,
 	}
+}
+
+// shuffledExtensionOrder returns a cryptographically shuffled copy of order.
+// Extension order is part of TLS fingerprints (JA3), so Rustls-style clients
+// randomize it per handshake; use crypto/rand to match that behavior.
+func shuffledExtensionOrder(order []uint16) []uint16 {
+	out := append([]uint16(nil), order...)
+	for i := len(out) - 1; i > 0; i-- {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			// Fall back to the canonical order rather than panicking on entropy failure.
+			return append([]uint16(nil), order...)
+		}
+		j := int(n.Int64())
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
 }
 
 // toUint8s converts []uint16 to []uint8 (for utls fields that require []uint8).

@@ -294,7 +294,8 @@ func TestCodexIdentityMetadataConvergenceAcrossHTTPAndWSBuilders(t *testing.T) {
 		got := syncedBodyFromGetBody(t, req)
 		require.Equal(t, "Codex Desktop", gjson.GetBytes(got, "client_metadata.originator").String())
 		require.Equal(t, "seatbelt", gjson.Get(gjson.GetBytes(got, "client_metadata."+openAIWSTurnMetadataHeader).String(), "sandbox").String())
-		require.Equal(t, inbound, got)
+		// S2A-CODEX-011 仅重排传输层 JSON 键序以满足 Codex Desktop 线级顺序，enforce-off 的语义内容必须保持不变。
+		require.JSONEq(t, string(inbound), string(got))
 	})
 }
 

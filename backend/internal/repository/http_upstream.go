@@ -27,6 +27,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	pkgopenai "github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
@@ -213,12 +214,114 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 		profile = service.HTTPUpstreamProfileFromContext(req.Context())
 	}
 
+	// S2A-CODEX-011: OpenAI Codex OAuth upstream requests use the Codex Desktop
+	// rustls ClientHello + ordered HTTP/2 HEADERS transport. Unsupported proxy
+	// schemes fall through to the standard transport so connectivity is kept.
+	if req != nil && req.URL != nil && strings.EqualFold(req.URL.Scheme, "https") &&
+		codexwire.HTTPFidelityFromContext(req.Context()) {
+		entry, codexErr := s.acquireCodexFidelityClient(proxyURL, accountID, accountConcurrency, profile)
+		if codexErr == nil {
+			return s.doWithUpstreamEntry(req, entry, proxyURL, accountID, profile)
+		}
+		if !errors.Is(codexErr, errCodexTransportUnavailable) {
+			return nil, codexErr
+		}
+		slog.Debug("codex_fidelity_transport_unavailable_fallback", "account_id", accountID, "proxy", proxyURL)
+	}
+
 	// 获取或创建对应的客户端，并标记请求占用
 	entry, err := s.acquireClientWithProfile(proxyURL, accountID, accountConcurrency, profile)
 	if err != nil {
 		return nil, err
 	}
+	return s.doWithUpstreamEntry(req, entry, proxyURL, accountID, profile)
+}
 
+var errCodexTransportUnavailable = errors.New("codex desktop transport unavailable")
+
+// acquireCodexFidelityClient returns a cached client entry backed by the
+// S2A-CODEX-011 Codex Desktop HTTP/2 transport. It mirrors getClientEntryWithTLS
+// but uses the custom rustls + ordered-HEADERS transport and a distinct cache
+// key so existing clients/protocol modes are untouched.
+func (s *httpUpstreamService) acquireCodexFidelityClient(proxyURL string, accountID int64, accountConcurrency int, upstreamProfile service.HTTPUpstreamProfile) (*upstreamClientEntry, error) {
+	isolation := s.getIsolationMode()
+	proxyKey, parsedProxy, err := normalizeProxyURL(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	if !codexwire.SupportsFingerprintProxy(parsedProxy) {
+		return nil, errCodexTransportUnavailable
+	}
+	settings := s.resolvePoolSettings(isolation, accountConcurrency)
+	settings = s.applyProfilePoolSettings(settings, upstreamProfile)
+	protocolMode := upstreamProtocolModeOpenAIH2
+	cacheKey := "codex:" + buildCacheKey(isolation, proxyKey, accountID, protocolMode)
+	poolKey := buildPoolKey(settings, protocolMode) + ":codex"
+
+	now := time.Now()
+	nowUnix := now.UnixNano()
+
+	s.mu.RLock()
+	if entry, ok := s.clients[cacheKey]; ok && s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
+		atomic.StoreInt64(&entry.lastUsed, nowUnix)
+		atomic.AddInt64(&entry.inFlight, 1)
+		s.mu.RUnlock()
+		return entry, nil
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	if entry, ok := s.clients[cacheKey]; ok {
+		if s.shouldReuseEntry(entry, isolation, proxyKey, poolKey) {
+			atomic.StoreInt64(&entry.lastUsed, nowUnix)
+			atomic.AddInt64(&entry.inFlight, 1)
+			s.mu.Unlock()
+			return entry, nil
+		}
+		s.removeClientLocked(cacheKey, entry)
+	}
+	if s.maxUpstreamClients() > 0 {
+		s.evictIdleLocked(now)
+		if len(s.clients) >= s.maxUpstreamClients() {
+			if !s.evictOldestIdleLocked() {
+				s.mu.Unlock()
+				return nil, errUpstreamClientLimitReached
+			}
+		}
+	}
+
+	transport, err := codexwire.NewHTTP2Transport(codexwire.HTTP2TransportOptions{
+		ProxyURL:        parsedProxy,
+		ReadIdleTimeout: openAIHTTP2ReadIdleTimeout,
+		PingTimeout:     openAIHTTP2PingTimeout,
+	})
+	if err != nil {
+		s.mu.Unlock()
+		if errors.Is(err, codexwire.ErrUnsupportedProxy) {
+			return nil, errCodexTransportUnavailable
+		}
+		return nil, fmt.Errorf("build codex desktop transport: %w", err)
+	}
+	client := &http.Client{Transport: transport}
+	if s.shouldValidateResolvedIP() {
+		client.CheckRedirect = s.redirectChecker
+	}
+	entry := &upstreamClientEntry{
+		client:       client,
+		proxyKey:     proxyKey,
+		poolKey:      poolKey,
+		protocolMode: protocolMode,
+	}
+	atomic.StoreInt64(&entry.lastUsed, nowUnix)
+	atomic.AddInt64(&entry.inFlight, 1)
+	s.clients[cacheKey] = entry
+	s.evictIdleLocked(now)
+	s.evictOverLimitLocked()
+	s.mu.Unlock()
+	return entry, nil
+}
+
+func (s *httpUpstreamService) doWithUpstreamEntry(req *http.Request, entry *upstreamClientEntry, proxyURL string, accountID int64, profile service.HTTPUpstreamProfile) (*http.Response, error) {
 	// 执行请求（按配置对上游 JSON 请求体做 gzip 压缩）
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = s.httpClientWithGzip(client)

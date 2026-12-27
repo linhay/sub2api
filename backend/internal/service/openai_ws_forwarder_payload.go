@@ -13,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -236,6 +237,8 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	// S2A-CODEX-010: align x-codex-turn-metadata sandbox tag with final outbound UA.
 	if account != nil && account.UsesOpenAICodexProtocol() {
 		convergeCodexTurnMetadataHeaderSandbox(headers)
+		// S2A-CODEX-011: emit the embedded turn metadata in Codex Desktop key order.
+		codexwire.ReorderTurnMetadataHeader(headers)
 	}
 
 	return headers, sessionResolution, nil

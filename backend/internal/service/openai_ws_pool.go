@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	pkgopenai "github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"golang.org/x/sync/errgroup"
 )
@@ -2160,6 +2161,10 @@ func (p *openAIWSConnPool) dialConn(ctx context.Context, req openAIWSAcquireRequ
 	}
 	headers = applyChatGPTCloudflareRequestCookies(p.chatgptCookies, accountID, req.ProxyURL, req.WSURL, headers)
 	dialCtx, written := traceOpsUserAgent(ctx)
+	if req.Account != nil && req.Account.UsesOpenAICodexProtocol() {
+		// S2A-CODEX-011: select the Codex Desktop rustls + ordered WS handshake.
+		dialCtx = codexwire.WithWSFidelity(dialCtx)
+	}
 	conn, status, handshakeHeaders, err := p.clientDialer.Dial(dialCtx, req.WSURL, headers, req.ProxyURL)
 	ua := opsWSHandshakeUserAgent(written, headers, conn, status)
 	storeChatGPTCloudflareResponseCookies(p.chatgptCookies, accountID, req.ProxyURL, req.WSURL, handshakeHeaders)

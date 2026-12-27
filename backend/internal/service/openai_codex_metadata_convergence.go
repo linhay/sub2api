@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/codexwire"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -109,7 +110,8 @@ func convergeCodexTurnMetadataSandbox(rawTurn string, outboundOSBucket string) (
 	if err != nil {
 		return rawTurn, false
 	}
-	return string(encoded), true
+	// S2A-CODEX-011: keep rewritten metadata in Codex Desktop serde key order.
+	return string(codexwire.ReorderTurnMetadataJSON(encoded)), true
 }
 
 // convergeCodexOutboundIdentityMetadata converges client-provided metadata in a
