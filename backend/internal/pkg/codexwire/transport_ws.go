@@ -115,12 +115,12 @@ func buildWSHandshakeRequest(req *http.Request) []byte {
 		path = "/"
 	}
 	var b bytes.Buffer
-	b.WriteString("GET ")
-	b.WriteString(path)
-	b.WriteString(" HTTP/1.1\r\n")
-	b.WriteString("Host: ")
-	b.WriteString(host)
-	b.WriteString("\r\n")
+	_, _ = b.WriteString("GET ")
+	_, _ = b.WriteString(path)
+	_, _ = b.WriteString(" HTTP/1.1\r\n")
+	_, _ = b.WriteString("Host: ")
+	_, _ = b.WriteString(host)
+	_, _ = b.WriteString("\r\n")
 
 	handled := make(map[string]struct{}, len(CodexWSHandshakeHeaderOrder))
 	for _, entry := range CodexWSHandshakeHeaderOrder {
@@ -142,10 +142,10 @@ func buildWSHandshakeRequest(req *http.Request) []byte {
 			if strings.TrimSpace(value) == "" {
 				continue
 			}
-			b.WriteString(entry.canonical)
-			b.WriteString(": ")
-			b.WriteString(value)
-			b.WriteString("\r\n")
+			_, _ = b.WriteString(entry.canonical)
+			_, _ = b.WriteString(": ")
+			_, _ = b.WriteString(value)
+			_, _ = b.WriteString("\r\n")
 		}
 	}
 
@@ -174,13 +174,13 @@ func buildWSHandshakeRequest(req *http.Request) []byte {
 			if strings.TrimSpace(value) == "" {
 				continue
 			}
-			b.WriteString(lower)
-			b.WriteString(": ")
-			b.WriteString(value)
-			b.WriteString("\r\n")
+			_, _ = b.WriteString(lower)
+			_, _ = b.WriteString(": ")
+			_, _ = b.WriteString(value)
+			_, _ = b.WriteString("\r\n")
 		}
 	}
-	b.WriteString("\r\n")
+	_, _ = b.WriteString("\r\n")
 	return b.Bytes()
 }
 

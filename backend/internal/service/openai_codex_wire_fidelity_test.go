@@ -28,7 +28,11 @@ func decodeJSONObjectKeyOrder(t *testing.T, raw []byte) []string {
 		if err != nil {
 			t.Fatalf("read key: %v", err)
 		}
-		keys = append(keys, keyTok.(string))
+		key, ok := keyTok.(string)
+		if !ok {
+			t.Fatalf("JSON object key is not a string: %v", keyTok)
+		}
+		keys = append(keys, key)
 		var skip json.RawMessage
 		if err := dec.Decode(&skip); err != nil {
 			t.Fatalf("read value: %v", err)

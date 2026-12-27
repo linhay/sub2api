@@ -105,7 +105,7 @@ func TestCodexDesktopProfilesShuffleExtensionOrder(t *testing.T) {
 }
 
 func extensionID(ext utls.TLSExtension) uint16 {
-	switch ext.(type) {
+	switch ext := ext.(type) {
 	case *utls.SNIExtension:
 		return 0
 	case *utls.StatusRequestExtension:
@@ -129,7 +129,7 @@ func extensionID(ext utls.TLSExtension) uint16 {
 	case *utls.KeyShareExtension:
 		return 51
 	case *utls.GenericExtension:
-		return ext.(*utls.GenericExtension).Id
+		return ext.Id
 	default:
 		return 0xffff
 	}

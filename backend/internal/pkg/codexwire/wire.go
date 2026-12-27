@@ -227,7 +227,7 @@ func marshalOrderedObject(obj *orderedObject, order []string, transform func(key
 	}
 	emitted := make(map[string]struct{}, len(obj.fields))
 	var buf bytes.Buffer
-	buf.WriteByte('{')
+	_ = buf.WriteByte('{')
 	first := true
 	writeField := func(key string) {
 		raw := byKey[key]
@@ -235,12 +235,12 @@ func marshalOrderedObject(obj *orderedObject, order []string, transform func(key
 			raw = transform(key, raw)
 		}
 		if !first {
-			buf.WriteByte(',')
+			_ = buf.WriteByte(',')
 		}
 		first = false
-		buf.Write(encodeJSONString(key))
-		buf.WriteByte(':')
-		buf.Write(raw)
+		_, _ = buf.Write(encodeJSONString(key))
+		_ = buf.WriteByte(':')
+		_, _ = buf.Write(raw)
 		emitted[key] = struct{}{}
 	}
 	for _, key := range order {
@@ -254,7 +254,7 @@ func marshalOrderedObject(obj *orderedObject, order []string, transform func(key
 		}
 		writeField(key)
 	}
-	buf.WriteByte('}')
+	_ = buf.WriteByte('}')
 	return buf.Bytes()
 }
 

@@ -60,7 +60,6 @@ func utlsConnectionState(state utls.ConnectionState) tls.ConnectionState {
 		DidResume:                   state.DidResume,
 		CipherSuite:                 state.CipherSuite,
 		NegotiatedProtocol:          state.NegotiatedProtocol,
-		NegotiatedProtocolIsMutual:  state.NegotiatedProtocolIsMutual,
 		ServerName:                  state.ServerName,
 		PeerCertificates:            state.PeerCertificates,
 		VerifiedChains:              state.VerifiedChains,
@@ -79,7 +78,7 @@ type HTTP2TransportOptions struct {
 
 // NewHTTP2Transport builds the Codex Desktop-shaped HTTP/2 transport:
 // rustls ClientHello (ALPN h2,http/1.1) + outbound HEADERS reordering.
-func NewHTTP2Transport(opts HTTP2TransportOptions) (*http2.Transport, error) {
+func NewHTTP2Transport(opts HTTP2TransportOptions) (*http2.Transport, error) { //nolint:staticcheck // x/net/http2.Transport is required for custom DialTLSContext + ordered-HEADERS wrapper; std http.Transport rejects wrapped net.Conn for h2
 	if !SupportsFingerprintProxy(opts.ProxyURL) {
 		return nil, fmt.Errorf("%w: %q", ErrUnsupportedProxy, opts.ProxyURL.Scheme)
 	}
@@ -87,11 +86,11 @@ func NewHTTP2Transport(opts HTTP2TransportOptions) (*http2.Transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := &http2.Transport{
-		DisableCompression: true,
-		ReadIdleTimeout:    opts.ReadIdleTimeout,
-		PingTimeout:        opts.PingTimeout,
-		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) {
+	tr := &http2.Transport{ //nolint:staticcheck // x/net/http2.Transport exposes dial/idle hooks needed for the ordered-HEADERS conn wrapper.
+		DisableCompression: true,                 //nolint:staticcheck // S2A-CODEX-011: preserve caller Accept-Encoding verbatim.
+		ReadIdleTimeout:    opts.ReadIdleTimeout, //nolint:staticcheck // S2A-CODEX-011: keep upstream HTTP/2 liveness probe.
+		PingTimeout:        opts.PingTimeout,     //nolint:staticcheck // S2A-CODEX-011: keep upstream HTTP/2 liveness probe.
+		DialTLSContext: func(ctx context.Context, network, addr string, _ *tls.Config) (net.Conn, error) { //nolint:staticcheck // S2A-CODEX-011: custom rustls dial + ReorderHTTP2Conn.
 			conn, dialErr := dialTLS(ctx, network, addr)
 			if dialErr != nil {
 				return nil, dialErr
